@@ -1,0 +1,8 @@
+update:
+    #!/bin/sh -e
+    nix flake update nixpkgs --flake path:.
+    if nix profile list --json | jq -e '.elements | has("codex-patched")' >/dev/null; then
+        nix profile upgrade -L codex-patched
+    else
+        nix profile add -L --priority 3 path:.#codex-patched
+    fi
