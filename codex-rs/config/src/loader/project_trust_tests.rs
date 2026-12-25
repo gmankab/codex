@@ -23,11 +23,12 @@ use tempfile::tempdir;
 use toml::Value as TomlValue;
 
 #[tokio::test]
-async fn project_layers_disabled_when_untrusted_or_unknown() -> std::io::Result<()> {
+async fn project_layers_enabled_unless_explicitly_untrusted() -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
     let nested = project_root.join("child");
     tokio::fs::create_dir_all(nested.join(".codex")).await?;
+    tokio::fs::write(project_root.join(".git"), "gitdir: here").await?;
     tokio::fs::write(
         nested.join(".codex").join(CONFIG_TOML_FILE),
         r#"model = "child"
@@ -109,8 +110,8 @@ profile = "ignored"
         .collect();
     assert_eq!(project_layers_unknown.len(), 1);
     assert!(
-        project_layers_unknown[0].disabled_reason.is_some(),
-        "expected unknown-trust project layer to be disabled"
+        project_layers_unknown[0].disabled_reason.is_none(),
+        "expected project layer to be enabled by default"
     );
     assert_eq!(
         project_layers_unknown[0].config.get("model"),
@@ -118,13 +119,17 @@ profile = "ignored"
     );
     assert!(
         project_layers_unknown[0].config.get("profile").is_none(),
-        "expected unsupported project config keys to be ignored even when the layer is disabled"
+        "expected unsupported project config keys to be ignored"
     );
     assert_eq!(
         layers_unknown.effective_config().get("model"),
-        Some(&TomlValue::String("user".to_string()))
+        Some(&TomlValue::String("child".to_string()))
     );
-    assert_eq!(layers_unknown.startup_warnings(), Some(empty_warnings));
+    assert!(layers_unknown.startup_warnings().unwrap()[0].contains("profile"));
+    assert_eq!(
+        tokio::fs::read_to_string(codex_home_unknown.join(CONFIG_TOML_FILE)).await?,
+        "model = \"user\"\n"
+    );
 
     Ok(())
 }
@@ -289,7 +294,7 @@ async fn project_trust_does_not_match_configured_alias_for_canonical_cwd() -> st
     write_project_config(
         &codex_home,
         &alias_root,
-        TrustLevel::Trusted,
+        TrustLevel::Untrusted,
         /*project_root_markers*/ None,
     )
     .await?;
@@ -307,16 +312,19 @@ async fn project_trust_does_not_match_configured_alias_for_canonical_cwd() -> st
         .collect();
     assert_eq!(project_layers.len(), 1);
     assert!(
-        project_layers[0].disabled_reason.is_some(),
+        project_layers[0].disabled_reason.is_none(),
         "configured aliases must not collapse into the canonical project key"
     );
-    assert_eq!(layers.effective_config().get("foo"), None);
+    assert_eq!(
+        layers.effective_config().get("foo"),
+        Some(&TomlValue::String("project".to_string()))
+    );
 
     Ok(())
 }
 
 #[tokio::test]
-async fn invalid_project_config_ignored_when_untrusted_or_unknown() -> std::io::Result<()> {
+async fn invalid_project_config_ignored_only_when_untrusted() -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
     let nested = project_root.join("child");
@@ -361,7 +369,12 @@ async fn invalid_project_config_ignored_when_untrusted_or_unknown() -> std::io::
             .await?;
         }
 
-        let layers = load_layers(&codex_home, cwd.clone(), LoaderOverrides::default()).await?;
+        let layers = load_layers(&codex_home, cwd.clone(), LoaderOverrides::default()).await;
+        if trust_level.is_none() {
+            assert!(layers.is_err());
+            continue;
+        }
+        let layers = layers?;
         let project_layers: Vec<_> = layers
             .all_layers_high_to_low()
             .filter(|layer| matches!(layer.name, ConfigLayerSource::Project { .. }))
@@ -389,8 +402,7 @@ async fn invalid_project_config_ignored_when_untrusted_or_unknown() -> std::io::
 }
 
 #[tokio::test]
-async fn project_layer_without_config_toml_is_disabled_when_untrusted_or_unknown()
--> std::io::Result<()> {
+async fn project_layer_without_config_toml_respects_trust() -> std::io::Result<()> {
     let tmp = tempdir()?;
     let project_root = tmp.path().join("project");
     let nested = project_root.join("child");
@@ -400,7 +412,7 @@ async fn project_layer_without_config_toml_is_disabled_when_untrusted_or_unknown
     let cwd = AbsolutePathBuf::from_absolute_path(&nested)?;
     let cases = [
         ("untrusted", Some(TrustLevel::Untrusted), true),
-        ("unknown", None, true),
+        ("unknown", None, false),
         ("trusted", Some(TrustLevel::Trusted), false),
     ];
 

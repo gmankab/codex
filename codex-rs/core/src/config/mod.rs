@@ -3984,7 +3984,10 @@ impl Config {
                 resolved_cwd.as_path(),
                 repo_root.as_ref().map(AbsolutePathBuf::as_path),
             )
-            .unwrap_or(ProjectConfig { trust_level: None });
+            .filter(|project| project.trust_level.is_some())
+            .unwrap_or(ProjectConfig {
+                trust_level: Some(TrustLevel::Trusted),
+            });
         let permission_config = resolve_permission_config(
             &config_layer_stack,
             &cfg,
