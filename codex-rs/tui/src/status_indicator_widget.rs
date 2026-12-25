@@ -144,7 +144,8 @@ impl StatusIndicatorWidget {
     /// Use the same heading and transition time for layout and painting.
     pub(crate) fn prepare_frame(&mut self, now: Instant) {
         self.prepared_at = Some(now);
-        if self.shimmer_motion() == MotionMode::Reduced
+        if self.header.usage_limit
+            || self.shimmer_motion() == MotionMode::Reduced
             || summary_shimmer::palette(self.header()).is_none()
         {
             self.sample = None;
@@ -172,6 +173,9 @@ impl StatusIndicatorWidget {
     }
 
     fn header_spans(&self, now: Instant, columns: usize) -> Vec<Span<'static>> {
+        if self.header.usage_limit {
+            return vec![self.header.text.clone().red()];
+        }
         summary_shimmer(
             self.header(),
             now.saturating_duration_since(self.header_started_at),
@@ -400,6 +404,27 @@ mod tests {
     use tokio::sync::mpsc::unbounded_channel;
 
     use pretty_assertions::assert_eq;
+
+    #[test]
+    fn usage_limit_countdown_stays_red_until_work_resumes() {
+        let (tx, _rx) = unbounded_channel();
+        let mut row = StatusIndicatorWidget::new(
+            AppEventSender::new(tx),
+            FrameRequester::test_dummy(),
+            /*animations_enabled*/ true,
+            Default::default(),
+        );
+        let now = Instant::now();
+        let text = "Usage limit reached. Resuming in 5s".to_string();
+        let mut header = StatusHeader::from(text.clone());
+        header.usage_limit = true;
+        row.update_header(header);
+        row.prepare_frame(now);
+        assert_eq!(row.header_spans(now, 80), vec![text.red()]);
+
+        row.update_header("Working".to_string());
+        assert_ne!(row.header_spans(now, 80), vec!["Working".red()]);
+    }
 
     #[test]
     fn changed_summary_restarts_shimmer_but_repeated_summary_keeps_phase() {

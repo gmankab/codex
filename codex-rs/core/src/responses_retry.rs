@@ -161,8 +161,10 @@ pub(crate) async fn handle_response_stream_error(
     if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
         && foreground
     {
+        let mut auth_changes = auth.auth_change_state_receiver();
+        let mut owner = auth_changes.borrow().owner_generation;
         let now = Utc::now();
-        let reset = limit.resets_at.filter(|at| *at > now).or_else(|| {
+        let mut reset = limit.resets_at.filter(|at| *at > now).or_else(|| {
             // Some responses only supply reset times in the rate-limit headers.
             let limits = limit.rate_limits.as_ref()?;
             [limits.primary.as_ref(), limits.secondary.as_ref()]
@@ -183,16 +185,63 @@ pub(crate) async fn handle_response_stream_error(
                         }),
                     )
                     .await;
-                    if switched.reset.is_none() {
+                    let Some(at) = switched.reset else {
                         return Ok(());
-                    }
+                    };
+                    owner = switched.owner_generation;
+                    reset = Some(at);
                 }
                 Ok(None) if !request_owner.is_current() => return Ok(()),
                 Ok(None) => {}
                 Err(error) => warn!(kind = ?error.kind(), "Could not switch accounts"),
             }
         }
-        return Err(err);
+        let Some(mut reset) = reset else {
+            return Err(err);
+        };
+        let follow_switch = async |deadline| {
+            let wait_owner = auth.auth_owner();
+            loop {
+                if let Ok(Some(switched)) =
+                    Box::pin(auth.follow_account_switch(&wait_owner, deadline)).await
+                {
+                    return switched;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        };
+        let follow = follow_switch(reset);
+        tokio::pin!(follow);
+        let margin = TimeDelta::seconds(5);
+        while let Ok(remaining) = (reset - Utc::now() + margin).to_std() {
+            let seconds = remaining.as_secs() + 1;
+            let countdown = if seconds > 60 {
+                format!("{} min", seconds.div_ceil(60))
+            } else {
+                format!("{seconds}s")
+            };
+            sess.send_event(
+                turn_context,
+                EventMsg::StreamError(StreamErrorEvent {
+                    message: format!("Usage limit reached. Resuming in {countdown}"),
+                    codex_error_info: Some(err.to_codex_protocol_error()),
+                    additional_details: None,
+                }),
+            )
+            .await;
+            let tick = seconds.saturating_sub(60).clamp(1, 60);
+            tokio::select! {
+                _ = tokio::time::sleep(remaining.min(Duration::from_secs(tick))) => {}
+                switched = &mut follow => {
+                    let Some(at) = switched.reset else { break };
+                    owner = switched.owner_generation;
+                    reset = at;
+                    follow.set(follow_switch(reset));
+                }
+                _ = auth_changes.wait_for(|state| state.owner_generation != owner) => break,
+            }
+        }
+        return Ok(());
     }
     let retry_count = retry_state.retries.saturating_add(1);
     let Some(delay) = err.retry_delay(retry_count) else {

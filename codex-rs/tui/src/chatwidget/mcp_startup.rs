@@ -68,7 +68,9 @@ impl ChatWidget {
             .insert(server, status);
         if let Some(header) = self.mcp_startup_status_header() {
             self.update_task_running_state();
-            self.set_status_header(header);
+            if self.status_state.retry_status_header.is_none() {
+                self.set_status_header(header);
+            }
             self.request_redraw();
         } else {
             self.finish_mcp_startup();

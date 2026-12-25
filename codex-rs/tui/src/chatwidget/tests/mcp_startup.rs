@@ -33,6 +33,22 @@ fn notify_mcp_status_error(chat: &mut ChatWidget, name: &str, error: &str) {
 }
 
 #[tokio::test]
+async fn restarting_mcp_preserves_the_usage_limit_countdown() {
+    let (mut chat, _rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    handle_turn_started(&mut chat, "turn-1");
+    let message = "Usage limit reached. Resuming in 41 min";
+    let mut header = StatusHeader::from(message.to_string());
+    header.usage_limit = true;
+    chat.on_stream_error(header, /*additional_details*/ None);
+    notify_mcp_status(&mut chat, "codex_apps", McpServerStartupState::Starting);
+    assert_eq!(chat.bottom_pane.status_widget().unwrap().header(), message);
+    notify_mcp_status(&mut chat, "codex_apps", McpServerStartupState::Cancelled);
+    handle_warning(&mut chat, "MCP startup interrupted");
+    assert!(chat.mcp_startup_status.is_none());
+    assert_eq!(chat.bottom_pane.status_widget().unwrap().header(), message);
+}
+
+#[tokio::test]
 async fn mcp_startup_ignores_status_for_other_thread() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.show_welcome_banner = false;

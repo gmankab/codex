@@ -720,3 +720,92 @@ async fn add_callback_cannot_link_after_same_users_explicit_reauthentication() -
     assert!(persisted.other_sessions.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn waiting_session_recovers_an_early_reset() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, plus) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let mut pro = second_login(plus.clone())?;
+    let tokens = pro.tokens.as_mut().unwrap();
+    tokens.access_token = token("personal", "user-2", "prolite");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    Mock::given(method("GET"))
+        .and(path("/wham/usage"))
+        .and(header("chatgpt-account-id", "personal"))
+        .and(header(
+            "authorization",
+            format!("Bearer {}", tokens.access_token),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rate_limit": {"allowed": true, "limit_reached": false}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    fs::write(dir.join("plus.json"), serde_json::to_vec(&plus)?)?;
+    fs::write(dir.join("pro.json"), serde_json::to_vec(&pro)?)?;
+    let reset = Utc::now() + chrono::Duration::hours(2);
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(reset))
+        .await?;
+    let later = reset + chrono::Duration::days(2);
+    let waiting = manager
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(later))
+        .await?
+        .unwrap();
+    assert_eq!(waiting.reset, Some(reset));
+    for file in fs::read_dir(&dir)? {
+        let path = file?.path();
+        if path.extension().is_some_and(|ext| ext == "reset") {
+            fs::File::open(path)?.set_modified(std::time::UNIX_EPOCH)?;
+        }
+    }
+    let switched = manager
+        .follow_account_switch(&manager.auth_owner(), reset)
+        .await?
+        .unwrap();
+    assert_eq!(switched.reset, None);
+    assert_eq!(
+        manager.auth_cached().unwrap().get_current_auth_json(),
+        Some(pro)
+    );
+    assert_eq!(fs::read_dir(dir)?.count(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn waiting_session_retries_the_same_account_after_a_global_reset() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, plus) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    fs::write(dir.join("plus.json"), serde_json::to_vec(&plus)?)?;
+    let reset = Utc::now() + chrono::Duration::hours(2);
+    let owner = manager.auth_owner();
+    manager.rotate_on_usage_limit(&owner, Some(reset)).await?;
+    let marker = fs::read_dir(&dir)?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "reset"))
+        .unwrap();
+    fs::File::open(&marker)?.set_modified(std::time::UNIX_EPOCH)?;
+    Mock::given(method("GET"))
+        .and(path("/wham/usage"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "rate_limit": {"allowed": true, "limit_reached": false}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let retry = manager.follow_account_switch(&owner, reset).await?.unwrap();
+    assert_eq!(retry.reset, None);
+    assert!(owner.is_current());
+    assert!(!marker.exists());
+    Ok(())
+}
