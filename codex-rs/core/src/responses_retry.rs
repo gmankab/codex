@@ -140,6 +140,34 @@ pub(crate) async fn handle_response_stream_error(
             (RetryOperation::RemoteCompactionV2, Some(phase))
         }
     };
+    if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
+        && let Some(reset) = limit.resets_at
+        && reset > Utc::now()
+        && !turn_context.session_source.is_non_root_agent()
+        && !matches!(phase, Some(CompactionPhase::PostTurn))
+    {
+        let margin = TimeDelta::seconds(5);
+        while let Ok(remaining) = (reset - Utc::now() + margin).to_std() {
+            let seconds = remaining.as_secs() + 1;
+            let countdown = if seconds > 60 {
+                format!("{} min", seconds.div_ceil(60))
+            } else {
+                format!("{seconds}s")
+            };
+            sess.send_event(
+                turn_context,
+                EventMsg::StreamError(StreamErrorEvent {
+                    message: format!("Usage limit reached. Resuming in {countdown}"),
+                    codex_error_info: Some(err.to_codex_protocol_error()),
+                    additional_details: None,
+                }),
+            )
+            .await;
+            let tick = seconds.saturating_sub(60).clamp(1, 60);
+            tokio::time::sleep(remaining.min(Duration::from_secs(tick))).await;
+        }
+        return Ok(());
+    }
     let retry_count = retry_state.retries.saturating_add(1);
     let Some(delay) = err.retry_delay(retry_count) else {
         return Err(err);

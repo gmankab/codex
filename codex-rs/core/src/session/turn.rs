@@ -2410,7 +2410,10 @@ async fn run_sampling_request(
                         sess.update_rate_limits(&turn_context, snapshot.clone())
                             .await;
                     }
-                    return Err(err);
+                    if !matches!(err.details(), CodexErrorDetails::UsageLimitReached(_)) {
+                        return Err(err);
+                    }
+                    err
                 }
                 CodexErrorDetails::Fatal(_) => return Err(err),
                 _ if is_terminal_sampling_outcome(&err) => return Err(err),
