@@ -525,12 +525,16 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn on_stream_error(&mut self, message: String, additional_details: Option<String>) {
+    pub(super) fn on_stream_error(
+        &mut self,
+        header: impl Into<StatusHeader>,
+        additional_details: Option<String>,
+    ) {
         self.status_state.remember_retry_status_header();
         self.bottom_pane.ensure_status_indicator();
         self.status_state.terminal_title_status_kind = TerminalTitleStatusKind::Thinking;
         self.set_status(
-            message,
+            header,
             additional_details,
             StatusDetailsCapitalization::CapitalizeFirst,
             STATUS_DETAILS_DEFAULT_MAX_LINES,

@@ -71,7 +71,7 @@ async fn finishes_the_visible_heading_when_the_next_heading_arrives_before_a_dra
         assert_heading(&mut chat, start, &[7000], "Running tests");
         assert_heading(&mut chat, start, &[7740], "Testing");
         delta(&mut chat, "first", "\nFinishing");
-        chat.on_stream_error("Reconnecting".into(), /*additional_details*/ None);
+        chat.on_stream_error("Reconnecting".to_string(), /*additional_details*/ None);
         assert_heading(&mut chat, start, &[7800, 11000], "Reconnecting");
     }
 }

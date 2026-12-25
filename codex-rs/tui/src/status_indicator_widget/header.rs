@@ -5,6 +5,7 @@ use std::borrow::Cow;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StatusHeader {
     pub(crate) text: String,
+    pub(crate) usage_limit: bool,
     source: Option<ReasoningLine>,
 }
 
@@ -17,7 +18,11 @@ struct ReasoningLine {
 
 impl From<String> for StatusHeader {
     fn from(text: String) -> Self {
-        Self { text, source: None }
+        Self {
+            text,
+            usage_limit: false,
+            source: None,
+        }
     }
 }
 
@@ -28,6 +33,7 @@ impl StatusHeader {
             start -= line.len();
             Some(Self {
                 text: heading_text(line)?.into_owned(),
+                usage_limit: false,
                 source: Some(ReasoningLine {
                     item_id: item_id.map(str::to_owned),
                     part,

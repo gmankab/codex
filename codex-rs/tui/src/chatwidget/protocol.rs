@@ -322,7 +322,10 @@ impl ChatWidget {
                             } else {
                                 error.message
                             };
-                        self.on_stream_error(message, error.additional_details);
+                        let mut header = StatusHeader::from(message);
+                        header.usage_limit = error.codex_error_info
+                            == Some(AppServerCodexErrorInfo::UsageLimitExceeded);
+                        self.on_stream_error(header, error.additional_details);
                     }
                 } else if from_replay || !safety_recourse::defer_error(self, &notification) {
                     self.last_non_retry_error = Some((
