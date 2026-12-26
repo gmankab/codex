@@ -30,6 +30,7 @@ BuildRequires:  patch
 BuildRequires:  clang-devel
 BuildRequires:  cmake
 BuildRequires:  gcc-c++
+BuildRequires:  help2man
 BuildRequires:  pkgconfig(libzstd)
 BuildRequires:  pkgconfig(oniguruma)
 BuildRequires:  pkgconfig(openssl)
@@ -41,8 +42,9 @@ Requires:       ripgrep
 
 %description
 Codex is an interactive coding agent that can inspect a repository, edit
-files and run commands. This build includes the local changes from the
-gmankab fork and shell completions for Bash, Fish and Zsh.
+files and run commands. This build shares local sessions across accounts
+and retries interrupted work after usage limits reset. It trusts directories
+by default, so project configuration and hooks can run without a prompt.
 
 %prep
 %autosetup -n %{name}-rust-v%{version} -p1
@@ -50,6 +52,8 @@ cd codex-rs
 tar -xf %{SOURCE1}
 %cargo_prep -N
 cat vendor.toml >> .cargo/config.toml
+# Fedora's help2man splits the UTF-8 nonbreaking hyphen in the search option.
+sed -i 's/per‑call/per-call/' tui/src/cli.rs
 
 %build
 cd codex-rs
@@ -66,6 +70,10 @@ cd cli
 %install
 cd codex-rs
 install -Dpm0755 target/rpm/codex %{buildroot}%{_bindir}/codex
+mkdir -p %{buildroot}%{_mandir}/man1
+help2man -N --version-string="codex %{version}" -n "%{summary}" \
+    -o %{buildroot}%{_mandir}/man1/codex.1 target/rpm/codex
+iconv -f UTF-8 -t UTF-8 %{buildroot}%{_mandir}/man1/codex.1 > /dev/null
 for shell in bash fish zsh; do
     target/rpm/codex completion "$shell" > "$shell.completion"
 done
@@ -86,6 +94,7 @@ done
 %license LICENSE NOTICE codex-rs/LICENSE.dependencies codex-rs/cargo-vendor.txt
 %doc README.md
 %{_bindir}/codex
+%{_mandir}/man1/codex.1*
 %{_datadir}/bash-completion/completions/codex
 %{_datadir}/fish/vendor_completions.d/codex.fish
 %{_datadir}/zsh/site-functions/_codex
