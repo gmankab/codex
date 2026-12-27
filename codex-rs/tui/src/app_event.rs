@@ -975,6 +975,8 @@ pub(crate) enum AppEvent {
         thread_id: ThreadId,
     },
 
+    ReloadAccount,
+
     /// Request app-server account logout, then exit after it succeeds.
     Logout,
 

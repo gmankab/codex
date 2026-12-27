@@ -1526,6 +1526,13 @@ client_request_definitions! {
         response: v2::AccountSessionsSwitchResponse,
     },
 
+    #[experimental("account/reload")]
+    ReloadAccount => "account/reload" {
+        params: #[ts(type = "undefined")] #[serde(skip_serializing_if = "Option::is_none")] Option<()>,
+        serialization: global("account-auth"),
+        response: v2::ReloadAccountResponse,
+    },
+
     LogoutAccount => "account/logout" {
         params: #[ts(type = "undefined")] #[serde(skip_serializing_if = "Option::is_none")] Option<()>,
         serialization: global("account-auth"),

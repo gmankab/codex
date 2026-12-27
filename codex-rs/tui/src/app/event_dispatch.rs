@@ -1496,6 +1496,17 @@ impl App {
                     }
                 }
             },
+            AppEvent::ReloadAccount => match app_server.reload_account().await {
+                Ok(response) => {
+                    let message = if response.account_changed {
+                        "Switched accounts. Check /status for updated limits."
+                    } else {
+                        "Credentials reloaded. The active account is unchanged."
+                    };
+                    self.chat_widget.add_info_message(message.to_string(), /*hint*/ None);
+                }
+                Err(err) => self.chat_widget.add_error_message(format!("Auth reload failed: {err}")),
+            },
             AppEvent::Logout => match app_server.logout_account().await {
                 Ok(()) => {
                     self.show_shutdown_feedback(tui)?;

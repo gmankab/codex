@@ -3115,6 +3115,15 @@ impl AuthManager {
     /// Leaves host-provided credentials alone and serializes with token refresh.
     /// Callers must reject cached headers on error.
     pub async fn reload_with_cached_auth(&self) -> std::io::Result<bool> {
+        self.reload_managed_auth(/*require_login*/ false).await
+    }
+
+    /// A failed account switch must not sign out the running session.
+    pub async fn reload_stored_login(&self) -> std::io::Result<bool> {
+        self.reload_managed_auth(/*require_login*/ true).await
+    }
+
+    async fn reload_managed_auth(&self, require_login: bool) -> std::io::Result<bool> {
         let _refresh_guard = self
             .refresh_lock
             .acquire()
@@ -3127,6 +3136,9 @@ impl AuthManager {
             }
             let cached = self.auth_cached();
             let new_auth = self.try_load_managed_auth(cached.as_ref()).await?;
+            if require_login && new_auth.is_none() {
+                return Err(std::io::Error::other("no usable stored login"));
+            }
             if let Some(publication) = self.publish_reloaded_auth(generation, new_auth) {
                 return Ok(publication.changed);
             }

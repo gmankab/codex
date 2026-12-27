@@ -12,6 +12,7 @@ use codex_app_server_protocol::AccountSessionsListParams;
 use codex_app_server_protocol::AccountSessionsResponse;
 use codex_app_server_protocol::AccountSessionsSwitchParams;
 use codex_app_server_protocol::AccountSessionsSwitchResponse;
+use codex_app_server_protocol::ReloadAccountResponse;
 use codex_core::McpRefreshReason;
 use codex_login::SavedAccount;
 use codex_login::SavedWorkspace;
@@ -344,6 +345,29 @@ impl AccountRequestProcessor {
         Ok(AccountSessionsSwitchResponse::Switched {
             sessions: self.sessions_response(switched.accounts),
         })
+    }
+
+    pub(crate) async fn reload_account(&self) -> Result<ReloadAccountResponse, JSONRPCErrorError> {
+        if self.auth_manager.has_external_auth()
+            || self.auth_manager.is_workload_identity_selected()
+        {
+            return Err(self.configured_auth_owned_by_host_error());
+        }
+        if self.active_login.lock().await.is_some() {
+            return Err(invalid_request("Finish or cancel the current login first"));
+        }
+        let changes = self.auth_manager.auth_change_state_receiver();
+        let previous_owner = changes.borrow().owner_generation;
+        self.auth_manager
+            .reload_stored_login()
+            .await
+            .map_err(|_| invalid_request("Could not load stored credentials. Check your login."))?;
+        let owner = changes.borrow().owner_generation;
+        let account_changed = owner != previous_owner;
+        if account_changed {
+            self.account_reloaded(owner).await;
+        }
+        Ok(ReloadAccountResponse { account_changed })
     }
 
     pub(super) fn watch_account_rotation(self: &Arc<Self>) {
