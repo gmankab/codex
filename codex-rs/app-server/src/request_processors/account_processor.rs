@@ -172,6 +172,7 @@ impl AccountRequestProcessor {
         processor
             .auth_manager
             .set_workspace_routing_resolver(Arc::downgrade(&resolver));
+        processor.watch_account_rotation();
         let startup = processor.clone();
         tokio::spawn(async move {
             let _ = startup

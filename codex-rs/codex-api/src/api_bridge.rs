@@ -10,6 +10,7 @@ use base64::Engine;
 use chrono::DateTime;
 use chrono::Utc;
 use codex_http_client::CodexHeaderMap;
+use codex_http_client::NetworkPolicyDenied;
 use codex_protocol::auth::PlanType;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrorDetails;
@@ -375,7 +376,10 @@ fn map_api_error_details(err: ApiError) -> CodexErr {
                 request_id: None,
             }),
             TransportError::Timeout => CodexErr::RequestTimeout,
-            TransportError::Policy(denied) => CodexErr::Fatal(denied.to_string()),
+            TransportError::Policy(denied) => CodexErr::Fatal(denied.to_string()).with_subreason(
+                (denied == NetworkPolicyDenied::Revoked)
+                    .then_some(CodexErrorSubreason::NetworkPermissionRevoked),
+            ),
             TransportError::Connection(source) => {
                 CodexErr::ConnectionFailed(ConnectionFailedError { source })
             }

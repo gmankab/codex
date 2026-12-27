@@ -97,6 +97,7 @@ pub enum SpendLimitScope {
 #[serde(rename_all = "snake_case")]
 pub enum CodexErrorSubreason {
     ModelNotInAccessibleCatalog,
+    NetworkPermissionRevoked,
     UnsupportedValue,
     RouteRateLimitExceeded,
     RequestAuthorizationDenied,

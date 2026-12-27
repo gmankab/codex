@@ -7,6 +7,7 @@
 use super::*;
 use base64::Engine;
 use pretty_assertions::assert_eq;
+use std::fs;
 use tempfile::TempDir;
 use wiremock::Mock;
 use wiremock::MockServer;
@@ -381,6 +382,217 @@ fn second_login(mut auth: AuthDotJson) -> anyhow::Result<AuthDotJson> {
     tokens.access_token = token("personal", "user-2", "plus");
     tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
     Ok(auth)
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn usage_limit_rotates_once_per_account_then_selects_the_earliest_reset() -> anyhow::Result<()>
+{
+    let server = MockServer::start().await;
+    let (home, manager, first) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let mut changes = manager.account_rotation_receiver();
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let mut old = first.clone();
+    old.last_refresh = Some(Utc::now() - chrono::Duration::hours(1));
+    old.tokens.as_mut().unwrap().refresh_token = "stale".into();
+    let second = second_login(first.clone())?;
+    let mut third = first.clone();
+    let tokens = third.tokens.as_mut().unwrap();
+    tokens.account_id = Some("team".into());
+    tokens.access_token = token("team", "user-3", "prolite");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    fs::write(dir.join("a.json"), serde_json::to_vec(&old)?)?;
+    fs::write(dir.join("b.json"), serde_json::to_vec(&second)?)?;
+    fs::write(dir.join("bb.json"), serde_json::to_vec(&second)?)?;
+    fs::write(dir.join("0-pro.json"), serde_json::to_vec(&third)?)?;
+    fs::write(dir.join("00.json"), b"invalid")?;
+    let later = Utc::now() + chrono::Duration::hours(2);
+    let first_reset = Utc::now() + chrono::Duration::minutes(15);
+    let owner = manager.auth_owner();
+    manager.prefer_plus().await?;
+    assert!(owner.is_current());
+    let switch = manager
+        .rotate_on_usage_limit(&owner, Some(later))
+        .await?
+        .unwrap();
+    assert_eq!(switch.reset, None);
+    assert_eq!(*changes.borrow_and_update(), switch.owner_generation);
+    assert_eq!(
+        manager.auth_cached().unwrap().get_current_auth_json(),
+        Some(second.clone())
+    );
+    assert_eq!(
+        serde_json::from_slice::<AuthDotJson>(&fs::read(dir.join("a.json"))?)?,
+        first
+    );
+    assert!(
+        manager
+            .rotate_on_usage_limit(&owner, Some(later))
+            .await?
+            .is_none()
+    );
+    assert!(!changes.has_changed()?);
+
+    let switch = manager
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(first_reset))
+        .await?
+        .unwrap();
+    assert_eq!(switch.reset, None);
+    manager.prefer_plus().await?;
+    assert_eq!(
+        manager.auth_cached().unwrap().get_current_auth_json(),
+        Some(third)
+    );
+    // The current Pro Lite account resets at the same time as the second Plus account.
+    let switch = manager
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(first_reset))
+        .await?
+        .unwrap();
+    assert_eq!(switch.reset, Some(first_reset));
+    manager.reload().await;
+    assert_eq!(
+        manager.auth_cached().unwrap().get_current_auth_json(),
+        Some(second)
+    );
+    assert!(server.received_requests().await.unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn prefer_plus_on_startup_and_after_a_reset() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, plus) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let mut pro = second_login(plus.clone())?;
+    let tokens = pro.tokens.as_mut().unwrap();
+    tokens.access_token = token("personal", "user-2", "pro");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    fs::write(dir.join("a.json"), serde_json::to_vec(&pro)?)?;
+    fs::write(dir.join("z.json"), serde_json::to_vec(&plus)?)?;
+    fs::copy(dir.join("a.json"), home.path().join("auth.json"))?;
+    manager.reload().await;
+
+    let active = || {
+        manager
+            .auth_cached()
+            .unwrap()
+            .get_current_auth_json()
+            .unwrap()
+    };
+    assert_eq!(active(), pro);
+    manager.prefer_plus().await?;
+    assert_eq!(active(), plus);
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(Utc::now()))
+        .await?;
+    assert_eq!(active(), pro);
+    manager.prefer_plus().await?;
+    assert_eq!(active(), plus);
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), None)
+        .await?;
+    manager.prefer_plus().await?;
+    assert_eq!(active(), pro);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn independent_sessions_share_limits_and_follow_the_selected_login() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, plus) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let another_session = || {
+        AuthManager::from_auth_for_testing_with_home(
+            manager.auth_cached().unwrap(),
+            home.path().to_path_buf(),
+        )
+    };
+    let racing = another_session();
+    let waiting = another_session();
+    let late = another_session();
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let mut pro = second_login(plus.clone())?;
+    let tokens = pro.tokens.as_mut().unwrap();
+    tokens.access_token = token("personal", "user-2", "prolite");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    fs::write(dir.join("plus.json"), serde_json::to_vec(&plus)?)?;
+    fs::write(dir.join("pro.json"), serde_json::to_vec(&pro)?)?;
+    let reset = Some(Utc::now() + chrono::Duration::hours(2));
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), reset)
+        .await?
+        .unwrap();
+    let path = home.path().join("auth.json");
+    let switched = fs::read(&path)?;
+    racing
+        .rotate_on_usage_limit(&racing.auth_owner(), reset)
+        .await?
+        .unwrap();
+    assert!(
+        waiting
+            .follow_account_switch(&waiting.auth_owner(), reset.unwrap())
+            .await?
+            .is_some()
+    );
+    fs::rename(dir.join("plus.json"), dir.join("renamed.json"))?;
+    for session in [racing, waiting, another_session()] {
+        session.prefer_plus().await?;
+        assert_eq!(
+            session.auth_cached().unwrap().get_current_auth_json(),
+            Some(pro.clone())
+        );
+    }
+    assert_eq!(fs::read(path)?, switched);
+    let earlier = Some(Utc::now() + chrono::Duration::minutes(15));
+    assert!(
+        manager
+            .rotate_on_usage_limit(&manager.auth_owner(), earlier)
+            .await?
+            .is_none()
+    );
+    let selected = late
+        .follow_account_switch(&late.auth_owner(), reset.unwrap())
+        .await?
+        .unwrap();
+    assert_eq!(selected.reset, earlier);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn usage_limit_leaves_unlisted_and_externally_changed_logins_alone() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, first) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let owner = manager.auth_owner();
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let second = serde_json::to_vec(&second_login(first.clone())?)?;
+    fs::write(dir.join("b.json"), &second)?;
+    assert!(manager.rotate_on_usage_limit(&owner, None).await?.is_none());
+    fs::write(dir.join("a.json"), serde_json::to_vec(&first)?)?;
+    let path = home.path().join("auth.json");
+    let mut changed = second_login(first)?;
+    changed.tokens.as_mut().unwrap().access_token = "not-enrolled".into();
+    let second = serde_json::to_vec(&changed)?;
+    fs::write(&path, &second)?;
+    assert!(manager.rotate_on_usage_limit(&owner, None).await?.is_none());
+    assert!(
+        manager
+            .follow_account_switch(&owner, Utc::now())
+            .await?
+            .is_none()
+    );
+    assert_eq!(fs::read(path)?, second);
+    assert!(owner.is_current());
+    Ok(())
 }
 
 fn add_second_login(manager: &AuthManager, primary: AuthDotJson) -> anyhow::Result<AuthDotJson> {

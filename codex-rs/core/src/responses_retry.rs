@@ -11,6 +11,7 @@ use crate::context::ContextualUserFragment;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
+use chrono::DateTime;
 use chrono::DurationRound;
 use chrono::TimeDelta;
 use chrono::Utc;
@@ -21,6 +22,7 @@ use codex_http_client::RetryAfter;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::StreamErrorEvent;
@@ -140,6 +142,58 @@ pub(crate) async fn handle_response_stream_error(
             (RetryOperation::RemoteCompactionV2, Some(phase))
         }
     };
+    let auth = &sess.services.auth_manager;
+    let foreground = !turn_context.session_source.is_non_root_agent()
+        && !matches!(phase, Some(CompactionPhase::PostTurn));
+    // Switching accounts revokes the old owner's permits. Start a fresh request
+    // under the new owner's policy, leaving same-account revocations terminal.
+    if err.subreason() == Some(CodexErrorSubreason::NetworkPermissionRevoked)
+        && foreground
+        && auth
+            .auth_cached()
+            .is_some_and(|auth| auth.is_chatgpt_auth())
+        && let (_, Some(owner)) = client_session.turn_state_with_auth_owner()
+        && !owner.is_current()
+    {
+        *client_session = sess.services.model_client.new_session();
+        return Ok(());
+    }
+    if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
+        && foreground
+    {
+        let now = Utc::now();
+        let reset = limit.resets_at.filter(|at| *at > now).or_else(|| {
+            // Some responses only supply reset times in the rate-limit headers.
+            let limits = limit.rate_limits.as_ref()?;
+            [limits.primary.as_ref(), limits.secondary.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|window| window.used_percent >= 100.0)
+                .filter_map(|window| DateTime::from_timestamp(window.resets_at?, 0))
+                .filter(|at| *at > now)
+                .max()
+        });
+        if let (_, Some(request_owner)) = client_session.turn_state_with_auth_owner() {
+            match Box::pin(auth.rotate_on_usage_limit(&request_owner, reset)).await {
+                Ok(Some(switched)) => {
+                    sess.send_event(
+                        turn_context,
+                        EventMsg::Warning(WarningEvent {
+                            message: "Usage limit reached. Switched to another account.".into(),
+                        }),
+                    )
+                    .await;
+                    if switched.reset.is_none() {
+                        return Ok(());
+                    }
+                }
+                Ok(None) if !request_owner.is_current() => return Ok(()),
+                Ok(None) => {}
+                Err(error) => warn!(kind = ?error.kind(), "Could not switch accounts"),
+            }
+        }
+        return Err(err);
+    }
     let retry_count = retry_state.retries.saturating_add(1);
     let Some(delay) = err.retry_delay(retry_count) else {
         return Err(err);
