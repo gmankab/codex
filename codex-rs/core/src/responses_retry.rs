@@ -11,6 +11,7 @@ use crate::context::ContextualUserFragment;
 use crate::session::session::Session;
 use crate::session::step_context::StepContext;
 use crate::session::turn_context::TurnContext;
+use chrono::DateTime;
 use chrono::DurationRound;
 use chrono::TimeDelta;
 use chrono::Utc;
@@ -141,11 +142,48 @@ pub(crate) async fn handle_response_stream_error(
         }
     };
     if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
-        && let Some(reset) = limit.resets_at
-        && reset > Utc::now()
         && !turn_context.session_source.is_non_root_agent()
         && !matches!(phase, Some(CompactionPhase::PostTurn))
     {
+        let auth = &sess.services.auth_manager;
+        let mut auth_changes = auth.auth_change_state_receiver();
+        let mut owner = auth_changes.borrow().owner_generation;
+        let now = Utc::now();
+        let mut reset = limit.resets_at.filter(|at| *at > now).or_else(|| {
+            // Some responses only supply reset times in the rate-limit headers.
+            let limits = limit.rate_limits.as_ref()?;
+            [limits.primary.as_ref(), limits.secondary.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|window| window.used_percent >= 100.0)
+                .filter_map(|window| DateTime::from_timestamp(window.resets_at?, 0))
+                .filter(|at| *at > now)
+                .max()
+        });
+        if let (_, Some(request_owner)) = client_session.turn_state_with_auth_owner() {
+            match Box::pin(auth.rotate_on_usage_limit(&request_owner, reset)).await {
+                Ok(Some(switched)) => {
+                    sess.send_event(
+                        turn_context,
+                        EventMsg::Warning(WarningEvent {
+                            message: "Usage limit reached. Switched to another account.".into(),
+                        }),
+                    )
+                    .await;
+                    let Some(at) = switched.reset else {
+                        return Ok(());
+                    };
+                    owner = switched.owner_generation;
+                    reset = Some(at);
+                }
+                Ok(None) if !request_owner.is_current() => return Ok(()),
+                Ok(None) => {}
+                Err(error) => warn!(kind = ?error.kind(), "Could not switch accounts"),
+            }
+        }
+        let Some(reset) = reset else {
+            return Err(err);
+        };
         let margin = TimeDelta::seconds(5);
         while let Ok(remaining) = (reset - Utc::now() + margin).to_std() {
             let seconds = remaining.as_secs() + 1;
@@ -164,7 +202,10 @@ pub(crate) async fn handle_response_stream_error(
             )
             .await;
             let tick = seconds.saturating_sub(60).clamp(1, 60);
-            tokio::time::sleep(remaining.min(Duration::from_secs(tick))).await;
+            tokio::select! {
+                _ = tokio::time::sleep(remaining.min(Duration::from_secs(tick))) => {}
+                _ = auth_changes.wait_for(|state| state.owner_generation != owner) => break,
+            }
         }
         return Ok(());
     }

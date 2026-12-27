@@ -73,6 +73,8 @@ pub enum SlashCommand {
     Mcp,
     Apps,
     Plugins,
+    #[strum(serialize = "authreload")]
+    AuthReload,
     Logout,
     Quit,
     Exit,
@@ -163,6 +165,9 @@ impl SlashCommand {
             }
             SlashCommand::Apps => "manage apps",
             SlashCommand::Plugins => "browse plugins",
+            SlashCommand::AuthReload => {
+                "reload stored credentials and resume after an account switch"
+            }
             SlashCommand::Logout => "log out of Codex",
             SlashCommand::Rollout => "print the rollout file path",
             SlashCommand::TestApproval => "test approval request",
@@ -257,6 +262,7 @@ impl SlashCommand {
                 | SlashCommand::Quit
                 | SlashCommand::Exit
                 | SlashCommand::Status
+                | SlashCommand::AuthReload
                 | SlashCommand::Rc
                 | SlashCommand::Warnings
                 | SlashCommand::DebugConfig
@@ -321,6 +327,7 @@ impl SlashCommand {
             | SlashCommand::Mcp
             | SlashCommand::Apps
             | SlashCommand::Plugins
+            | SlashCommand::AuthReload
             | SlashCommand::Title
             | SlashCommand::Statusline
             | SlashCommand::AutoReview

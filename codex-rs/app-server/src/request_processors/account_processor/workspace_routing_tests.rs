@@ -116,6 +116,33 @@ async fn routing_processor(
     Ok((processor, loads))
 }
 
+#[tokio::test]
+async fn reload_account_switches_stored_logins_and_keeps_the_last_valid_one() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let backend = wiremock::MockServer::start().await;
+    let (processor, _) = routing_processor(&home, &backend, /*api_key*/ None).await?;
+    for account in ["first", "second"] {
+        write_chatgpt_auth(
+            home.path(),
+            ChatGptAuthFixture::new(account)
+                .account_id(account)
+                .chatgpt_user_id(account),
+            AuthCredentialsStoreMode::File,
+        )?;
+        assert!(processor.reload_account().await.unwrap().account_changed);
+        assert!(!processor.reload_account().await.unwrap().account_changed);
+    }
+    let path = home.path().join("auth.json");
+    std::fs::write(&path, "{")?;
+    assert!(processor.reload_account().await.is_err());
+    std::fs::remove_file(path)?;
+    assert!(processor.reload_account().await.is_err());
+    let auth = processor.auth_manager.auth_cached().unwrap();
+    assert_eq!(auth.get_account_id().as_deref(), Some("second"));
+    Ok(())
+}
+
 #[test_case(None; "signed_out")]
 #[test_case(Some("dummy"); "api_key")]
 #[tokio::test]

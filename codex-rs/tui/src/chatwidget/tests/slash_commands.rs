@@ -2110,6 +2110,17 @@ async fn slash_exit_aliases_request_exit() {
 }
 
 #[tokio::test]
+async fn slash_authreload_keeps_the_running_turn() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    let command = SlashCommand::AuthReload;
+    assert_eq!(command.command(), "authreload");
+    chat.dispatch_command(command);
+    assert_matches!(rx.try_recv(), Ok(AppEvent::ReloadAccount));
+    assert!(chat.bottom_pane.is_task_running());
+}
+
+#[tokio::test]
 async fn slash_logout_requests_app_server_logout() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
 

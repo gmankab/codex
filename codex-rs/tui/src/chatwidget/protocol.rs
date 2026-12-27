@@ -65,13 +65,16 @@ impl ChatWidget {
         let from_replay = replay_kind.is_some();
         let is_resume_initial_replay =
             matches!(replay_kind, Some(ReplayKind::ResumeInitialMessages));
-        // A rename or a goal refresh on resume says nothing about the pending retry.
+        // Account changes restart MCP servers. Background updates do not resume the turn.
         let preserve_retry_status = matches!(
             &notification,
             ServerNotification::Error(ErrorNotification {
                 will_retry: true,
                 ..
             }) | ServerNotification::ThreadNameUpdated(_)
+                | ServerNotification::McpServerStatusUpdated(_)
+                | ServerNotification::Warning(_)
+                | ServerNotification::CommandExecutionOutputDelta(_)
                 | ServerNotification::ThreadGoalCleared(_)
                 | ServerNotification::ThreadGoalUpdated(
                     codex_app_server_protocol::ThreadGoalUpdatedNotification { turn_id: None, .. }

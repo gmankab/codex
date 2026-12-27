@@ -12,6 +12,7 @@ use codex_app_server_protocol::AccountSessionsListParams;
 use codex_app_server_protocol::AccountSessionsResponse;
 use codex_app_server_protocol::AccountSessionsSwitchParams;
 use codex_app_server_protocol::AccountSessionsSwitchResponse;
+use codex_app_server_protocol::ReloadAccountResponse;
 use codex_core::McpRefreshReason;
 use codex_login::SavedAccount;
 use codex_login::SavedWorkspace;
@@ -338,8 +339,61 @@ impl AccountRequestProcessor {
                 "Workspace validation failed: {error}"
             )));
         }
+        self.publish_account_change(McpRefreshReason::AccountWorkspaceSwitched, owner_generation)
+            .await;
+        self.ensure_active_session(&params.session_id, Some(&params.account_id))?;
+        Ok(AccountSessionsSwitchResponse::Switched {
+            sessions: self.sessions_response(switched.accounts),
+        })
+    }
+
+    pub(crate) async fn reload_account(&self) -> Result<ReloadAccountResponse, JSONRPCErrorError> {
+        if self.auth_manager.has_external_auth()
+            || self.auth_manager.is_workload_identity_selected()
+        {
+            return Err(self.configured_auth_owned_by_host_error());
+        }
+        if self.active_login.lock().await.is_some() {
+            return Err(invalid_request("Finish or cancel the current login first"));
+        }
+        let changes = self.auth_manager.auth_change_state_receiver();
+        let previous_owner = changes.borrow().owner_generation;
+        self.auth_manager
+            .reload_stored_login()
+            .await
+            .map_err(|_| invalid_request("Could not load stored credentials. Check your login."))?;
+        let owner = changes.borrow().owner_generation;
+        let account_changed = owner != previous_owner;
+        if account_changed {
+            self.account_reloaded(owner).await;
+        }
+        Ok(ReloadAccountResponse { account_changed })
+    }
+
+    pub(super) fn watch_account_rotation(self: &Arc<Self>) {
+        let mut changes = self.auth_manager.account_rotation_receiver();
+        let processor = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while changes.changed().await.is_ok() {
+                let Some(processor) = processor.upgrade() else {
+                    break;
+                };
+                let owner = *changes.borrow_and_update();
+                processor.account_reloaded(owner).await;
+            }
+        });
+    }
+
+    async fn account_reloaded(&self, owner: u64) {
+        self.reload_workspace_config().await;
+        self.publish_account_change(McpRefreshReason::AccountAuthReloaded, owner)
+            .await;
+    }
+
+    async fn publish_account_change(&self, reason: McpRefreshReason, owner_generation: u64) {
+        let auth_changes = self.auth_manager.auth_change_state_receiver();
         self.thread_manager
-            .invalidate_mcp_runtimes_for(McpRefreshReason::AccountWorkspaceSwitched)
+            .invalidate_mcp_runtimes_for(reason)
             .await;
         self.model_catalog.invalidate().await;
         Self::maybe_refresh_plugin_caches_for_current_config(
@@ -356,10 +410,6 @@ impl AccountRequestProcessor {
                 AccountNotification::Updated(self.current_account_updated_notification()),
             )
             .await;
-        self.ensure_active_session(&params.session_id, Some(&params.account_id))?;
-        Ok(AccountSessionsSwitchResponse::Switched {
-            sessions: self.sessions_response(switched.accounts),
-        })
     }
 
     async fn reload_workspace_config(&self) {

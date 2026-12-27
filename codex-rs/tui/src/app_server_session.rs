@@ -87,6 +87,7 @@ use codex_app_server_protocol::MemoryResetResponse;
 use codex_app_server_protocol::Model as ApiModel;
 use codex_app_server_protocol::NewThreadModelDefaults;
 use codex_app_server_protocol::RateLimitSnapshot;
+use codex_app_server_protocol::ReloadAccountResponse;
 use codex_app_server_protocol::RequestId;
 use codex_app_server_protocol::ReviewDelivery;
 use codex_app_server_protocol::ReviewStartParams;
@@ -2697,6 +2698,17 @@ impl AppServerSession {
             })
             .await
             .wrap_err("thread/goal/clear failed in TUI")
+    }
+
+    pub(crate) async fn reload_account(&mut self) -> Result<ReloadAccountResponse> {
+        let request_id = self.next_request_id();
+        Ok(self
+            .request_handle
+            .request_typed(ClientRequest::ReloadAccount {
+                request_id,
+                params: None,
+            })
+            .await?)
     }
 
     pub(crate) async fn logout_account(&mut self) -> Result<()> {

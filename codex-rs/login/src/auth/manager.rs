@@ -1,7 +1,9 @@
+mod rotation;
 mod saved_accounts;
 mod workspace_routing;
 pub use crate::auth::storage::SavedSessionMetadata;
 pub use crate::auth::storage::SavedWorkspace;
+pub use rotation::AccountSwitch;
 pub use saved_accounts::AddAccountLogin;
 pub use saved_accounts::SavedAccount;
 pub use saved_accounts::SavedAccountWorkspaceLoader;
@@ -2382,6 +2384,7 @@ pub struct AuthManager {
     inner: RwLock<CachedAuth>,
     auth_change_tx: watch::Sender<u64>,
     auth_change_state_tx: watch::Sender<AuthChangeState>,
+    rotation: rotation::AccountRotation,
     workspace_routing_resolver: OnceLock<Weak<dyn WorkspaceRoutingResolver>>,
     enable_codex_api_key_env: bool,
     auth_credentials_store_mode: AuthCredentialsStoreMode,
@@ -2561,6 +2564,7 @@ impl AuthManager {
             inner: RwLock::new(CachedAuth::new(managed_auth)),
             auth_change_tx,
             auth_change_state_tx: watch::channel(AuthChangeState::default()).0,
+            rotation: rotation::AccountRotation::default(),
             workspace_routing_resolver: OnceLock::new(),
             enable_codex_api_key_env,
             auth_credentials_store_mode,
@@ -2638,6 +2642,7 @@ impl AuthManager {
             inner: RwLock::new(cached),
             auth_change_tx,
             auth_change_state_tx: watch::channel(AuthChangeState::default()).0,
+            rotation: rotation::AccountRotation::default(),
             workspace_routing_resolver: OnceLock::new(),
             enable_codex_api_key_env: false,
             auth_credentials_store_mode: if external_auth.is_some() {
@@ -2672,6 +2677,7 @@ impl AuthManager {
             inner: RwLock::new(cached),
             auth_change_tx,
             auth_change_state_tx: watch::channel(AuthChangeState::default()).0,
+            rotation: rotation::AccountRotation::default(),
             workspace_routing_resolver: OnceLock::new(),
             enable_codex_api_key_env: false,
             auth_credentials_store_mode: AuthCredentialsStoreMode::File,
@@ -2706,6 +2712,7 @@ impl AuthManager {
             inner: RwLock::new(cached),
             auth_change_tx,
             auth_change_state_tx: watch::channel(AuthChangeState::default()).0,
+            rotation: rotation::AccountRotation::default(),
             workspace_routing_resolver: OnceLock::new(),
             enable_codex_api_key_env: false,
             auth_credentials_store_mode: AuthCredentialsStoreMode::File,
@@ -2747,6 +2754,7 @@ impl AuthManager {
             inner: RwLock::new(CachedAuth::new(/*auth*/ None)),
             auth_change_tx,
             auth_change_state_tx: watch::channel(AuthChangeState::default()).0,
+            rotation: rotation::AccountRotation::default(),
             workspace_routing_resolver: OnceLock::new(),
             enable_codex_api_key_env: false,
             auth_credentials_store_mode: AuthCredentialsStoreMode::File,
@@ -3107,6 +3115,15 @@ impl AuthManager {
     /// Leaves host-provided credentials alone and serializes with token refresh.
     /// Callers must reject cached headers on error.
     pub async fn reload_with_cached_auth(&self) -> std::io::Result<bool> {
+        self.reload_managed_auth(/*require_login*/ false).await
+    }
+
+    /// A failed account switch must not sign out the running session.
+    pub async fn reload_stored_login(&self) -> std::io::Result<bool> {
+        self.reload_managed_auth(/*require_login*/ true).await
+    }
+
+    async fn reload_managed_auth(&self, require_login: bool) -> std::io::Result<bool> {
         let _refresh_guard = self
             .refresh_lock
             .acquire()
@@ -3119,6 +3136,9 @@ impl AuthManager {
             }
             let cached = self.auth_cached();
             let new_auth = self.try_load_managed_auth(cached.as_ref()).await?;
+            if require_login && new_auth.is_none() {
+                return Err(std::io::Error::other("no usable stored login"));
+            }
             if let Some(publication) = self.publish_reloaded_auth(generation, new_auth) {
                 return Ok(publication.changed);
             }

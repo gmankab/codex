@@ -2077,6 +2077,11 @@ impl MessageProcessor {
                 .switch_account_session(params, &self.thread_processor, &self.turn_admission)
                 .await
                 .map(|response| Some(ClientResponsePayload::AccountSessionsSwitch(response))),
+            ClientRequest::ReloadAccount { .. } => self
+                .account_processor
+                .reload_account()
+                .await
+                .map(|response| Some(response.into())),
             ClientRequest::LogoutAccount { .. } => {
                 self.account_processor
                     .logout_account(request_id.clone())

@@ -370,6 +370,13 @@ impl FileAuthStorage {
 
     fn write(&self, auth_dot_json: &impl Serialize) -> std::io::Result<()> {
         let auth_file = storage_file::resolve_auth_file(get_auth_file(&self.codex_home))?;
+        Self::write_file(auth_file, auth_dot_json)
+    }
+
+    pub(super) fn write_file(
+        auth_file: PathBuf,
+        auth_dot_json: &impl Serialize,
+    ) -> std::io::Result<()> {
         let parent = auth_file
             .parent()
             .ok_or_else(|| std::io::Error::other("auth file has no parent"))?;
