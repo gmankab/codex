@@ -22,6 +22,7 @@ use codex_http_client::RetryAfter;
 use codex_protocol::error::CodexErr;
 use codex_protocol::error::CodexErrKind;
 use codex_protocol::error::CodexErrorDetails;
+use codex_protocol::error::CodexErrorSubreason;
 use codex_protocol::protocol::ErrorEvent;
 use codex_protocol::protocol::EventMsg;
 use codex_protocol::protocol::StreamErrorEvent;
@@ -141,11 +142,25 @@ pub(crate) async fn handle_response_stream_error(
             (RetryOperation::RemoteCompactionV2, Some(phase))
         }
     };
-    if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
-        && !turn_context.session_source.is_non_root_agent()
-        && !matches!(phase, Some(CompactionPhase::PostTurn))
+    let auth = &sess.services.auth_manager;
+    let foreground = !turn_context.session_source.is_non_root_agent()
+        && !matches!(phase, Some(CompactionPhase::PostTurn));
+    // Switching accounts revokes the old owner's permits. Start a fresh request
+    // under the new owner's policy, leaving same-account revocations terminal.
+    if err.subreason() == Some(CodexErrorSubreason::NetworkPermissionRevoked)
+        && foreground
+        && auth
+            .auth_cached()
+            .is_some_and(|auth| auth.is_chatgpt_auth())
+        && let (_, Some(owner)) = client_session.turn_state_with_auth_owner()
+        && !owner.is_current()
     {
-        let auth = &sess.services.auth_manager;
+        *client_session = sess.services.model_client.new_session();
+        return Ok(());
+    }
+    if let CodexErrorDetails::UsageLimitReached(limit) = err.details()
+        && foreground
+    {
         let mut auth_changes = auth.auth_change_state_receiver();
         let mut owner = auth_changes.borrow().owner_generation;
         let now = Utc::now();

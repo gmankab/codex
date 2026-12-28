@@ -11,6 +11,24 @@ const X_OPENAI_AUTHORIZATION_ERROR_HEADER: &str = "x-openai-authorization-error"
 const X_ERROR_JSON_HEADER: &str = "x-error-json";
 
 #[test]
+fn only_revoked_permits_identify_an_interrupted_request() {
+    for denied in [
+        NetworkPolicyDenied::Revoked,
+        NetworkPolicyDenied::Destination,
+        NetworkPolicyDenied::Unavailable,
+        NetworkPolicyDenied::UnsupportedTransport,
+    ] {
+        let err = map_api_error(ApiError::Transport(TransportError::Policy(denied)));
+        assert!(matches!(err.details(), CodexErrorDetails::Fatal(_)));
+        assert_eq!(err.retry_delay(1), None);
+        assert_eq!(
+            err.subreason() == Some(CodexErrorSubreason::NetworkPermissionRevoked),
+            denied == NetworkPolicyDenied::Revoked
+        );
+    }
+}
+
+#[test]
 fn map_api_error_maps_server_overloaded() {
     let err = map_api_error(ApiError::ServerOverloaded { retry_after: None });
     assert!(matches!(err.details(), CodexErrorDetails::ServerOverloaded));

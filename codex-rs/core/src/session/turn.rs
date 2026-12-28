@@ -2309,7 +2309,6 @@ async fn run_sampling_request(
                     }
                     err
                 }
-                CodexErrorDetails::Fatal(_) => return Err(err),
                 _ if is_terminal_sampling_outcome(&err) => return Err(err),
                 _ => err,
             },
