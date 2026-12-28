@@ -4,7 +4,7 @@
 
 Name:           codex
 Version:        0.180.0
-Release:        5%{?dist}
+Release:        6%{?dist}
 Summary:        Command-line coding agent for the terminal
 
 # Apache-2.0 for Codex, plus statically linked crates listed in LICENSE.dependencies.
@@ -27,6 +27,8 @@ Patch3:         https://github.com/gmankab/codex/commit/e32a83c978197d6c9f2d67e9
 Patch4:         https://github.com/gmankab/codex/commit/d2cca198c3aa6da270a864abf276e8a9dca29e61.patch
 # Prefer available Plus accounts
 Patch5:         https://github.com/gmankab/codex/commit/9639d640f75c892211b219050e340cdedbd65192.patch
+# Let processes sharing auth.json follow one another when an account hits a limit
+Patch6:         https://github.com/gmankab/codex/commit/23718509d250ea876b3716978255d15c0c3c1b41.patch
 
 ExclusiveArch:  %{rust_arches}
 BuildRequires:  cargo-rpm-macros >= 26
@@ -106,6 +108,9 @@ done
 %{_datadir}/zsh/site-functions/_codex
 
 %changelog
+* Mon Dec 28 2026 Codex Packagers - 0.180.0-6
+- Share account reset times and wake waiting sessions on account changes
+
 * Mon Dec 28 2026 Codex Packagers - 0.180.0-5
 - Prefer Plus accounts and retry requests interrupted by an account switch
 
