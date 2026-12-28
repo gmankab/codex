@@ -3,6 +3,8 @@ use crate::auth::storage::FileAuthStorage;
 use crate::auth::storage::get_auth_file;
 use chrono::DateTime;
 use codex_protocol::auth::KnownPlan;
+use sha2::Digest;
+use sha2::Sha256;
 use std::fs;
 use std::io;
 
@@ -37,6 +39,22 @@ fn is_plus(auth: &AuthDotJson) -> bool {
 }
 
 impl LoginFile {
+    // Sessions sharing auth.json must also agree on which accounts are exhausted.
+    // Bind the timestamp to the user and workspace even if a login file is renamed.
+    fn reset_path(&self) -> PathBuf {
+        let hash = Sha256::new()
+            .chain_update(&self.id.0)
+            .chain_update([0])
+            .chain_update(&self.id.1)
+            .finalize();
+        self.path.with_file_name(format!(".{hash:x}.reset"))
+    }
+
+    fn reset(&self) -> Option<DateTime<Utc>> {
+        let at = serde_json::from_slice(&fs::read(self.reset_path()).ok()?).ok()?;
+        (at > Utc::now()).then_some(at)
+    }
+
     fn unchanged(&self) -> io::Result<bool> {
         Ok(self.path.symlink_metadata()?.is_file()
             && serde_json::from_slice::<AuthDotJson>(&fs::read(&self.path)?)? == self.auth)
@@ -70,6 +88,11 @@ impl AccountRotation {
         let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now();
         limits.retain(|_, state| !matches!(state, Availability::LimitedUntil(at) if *at <= now));
+        for login in accounts {
+            if let Some(at) = login.reset() {
+                limits.insert(login.id.clone(), Availability::LimitedUntil(at));
+            }
+        }
         if current != Availability::Ready {
             limits.insert(active.id.clone(), current);
         }
@@ -123,8 +146,27 @@ impl AuthManager {
     }
 
     pub async fn prefer_plus(self: &Arc<Self>) -> io::Result<()> {
-        self.rotate(&self.auth_owner(), Availability::Ready).await?;
+        self.rotate(
+            &self.auth_owner(),
+            Availability::Ready,
+            /*follow_only*/ false,
+        )
+        .await?;
         Ok(())
+    }
+
+    /// A different Codex process can switch the shared file without notifying this manager.
+    pub async fn follow_account_switch(
+        self: &Arc<Self>,
+        owner: &AuthOwner,
+        reset: DateTime<Utc>,
+    ) -> io::Result<Option<AccountSwitch>> {
+        self.rotate(
+            owner,
+            Availability::LimitedUntil(reset),
+            /*follow_only*/ true,
+        )
+        .await
     }
 
     pub async fn rotate_on_usage_limit(
@@ -133,7 +175,7 @@ impl AuthManager {
         reset: Option<DateTime<Utc>>,
     ) -> io::Result<Option<AccountSwitch>> {
         let exhausted = reset.map_or(Availability::UnknownReset, Availability::LimitedUntil);
-        self.rotate(owner, exhausted).await
+        self.rotate(owner, exhausted, /*follow_only*/ false).await
     }
 
     /// Only rotate file-backed logins explicitly listed in auth.d. A late response
@@ -142,6 +184,7 @@ impl AuthManager {
         self: &Arc<Self>,
         owner: &AuthOwner,
         state: Availability,
+        follow_only: bool,
     ) -> io::Result<Option<AccountSwitch>> {
         if self.auth_credentials_store_mode != AuthCredentialsStoreMode::File
             || self.has_external_auth()
@@ -168,11 +211,34 @@ impl AuthManager {
             return Ok(None);
         }
 
+        let storage = active.storage();
+        let stored = storage.load_account_grant()?;
+        let changed = stored.as_ref() != Some(&current);
+        if follow_only && !changed {
+            return Ok(None);
+        }
         let accounts = self.rotation_accounts()?;
         let Some(saved) = accounts.iter().find(|file| file.id == id) else {
             return Ok(None);
         };
-        let Some((selected, availability)) = self.rotation.select(&accounts, saved, state) else {
+        if !follow_only
+            && let Availability::LimitedUntil(at) = state
+            && saved.reset() != Some(at)
+            && let Err(error) = FileAuthStorage::write_file(saved.reset_path(), &at)
+        {
+            tracing::warn!(kind = ?error.kind(), "Could not share the account reset time");
+        }
+        // Another process may already have moved past our first choice. Follow
+        // its enrolled login without replacing the file or restoring stale tokens.
+        let mut choice = self.rotation.select(&accounts, saved, state);
+        if changed && choice.is_none_or(|(best, _)| Some(&best.auth) != stored.as_ref()) {
+            choice = accounts
+                .iter()
+                .find(|login| Some(&login.auth) == stored.as_ref() && login.id != id)
+                .filter(|login| login.reset().is_none())
+                .map(|login| (login, Availability::Ready));
+        }
+        let Some((selected, availability)) = choice else {
             return Ok(None);
         };
         let auth = CodexAuth::from_auth_dot_json(
@@ -193,12 +259,13 @@ impl AuthManager {
         )
         .map_err(io::Error::other)?;
 
-        let storage = active.storage();
         let _commit = storage.lock_for_write()?;
+        let stored = storage.load_account_grant()?;
+        let following = stored.as_ref() == Some(&selected.auth);
         if !get_auth_file(&self.codex_home)
             .symlink_metadata()?
             .is_file()
-            || storage.load_account_grant()?.as_ref() != Some(&current)
+            || (!following && (changed || stored.as_ref() != Some(&current)))
             || !saved.unchanged()?
             || !selected.unchanged()?
         {
@@ -211,11 +278,13 @@ impl AuthManager {
         if self.auth_change_state_tx.borrow().generation != generation {
             return Ok(None);
         }
-        // Token refresh can replace the refresh token while this login is active.
-        if current.last_refresh > saved.auth.last_refresh {
-            FileAuthStorage::write_file(saved.path.clone(), &current)?;
+        if !following {
+            // Token refresh can replace the refresh token while this login is active.
+            if current.last_refresh > saved.auth.last_refresh {
+                FileAuthStorage::write_file(saved.path.clone(), &current)?;
+            }
+            storage.compare_and_save(&current, &selected.auth)?;
         }
-        storage.compare_and_save(&current, &selected.auth)?;
         self.set_cached_auth_locked(&mut cache, Some(auth));
         let owner_generation = self.auth_change_state_tx.borrow().owner_generation;
         self.rotation.changes.send_replace(owner_generation);

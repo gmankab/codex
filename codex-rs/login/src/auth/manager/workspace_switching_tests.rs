@@ -503,6 +503,70 @@ async fn prefer_plus_on_startup_and_after_a_reset() -> anyhow::Result<()> {
 
 #[tokio::test]
 #[serial(codex_auth_env)]
+async fn independent_sessions_share_limits_and_follow_the_selected_login() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, plus) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let another_session = || {
+        AuthManager::from_auth_for_testing_with_home(
+            manager.auth_cached().unwrap(),
+            home.path().to_path_buf(),
+        )
+    };
+    let racing = another_session();
+    let waiting = another_session();
+    let late = another_session();
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let mut pro = second_login(plus.clone())?;
+    let tokens = pro.tokens.as_mut().unwrap();
+    tokens.access_token = token("personal", "user-2", "prolite");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    fs::write(dir.join("plus.json"), serde_json::to_vec(&plus)?)?;
+    fs::write(dir.join("pro.json"), serde_json::to_vec(&pro)?)?;
+    let reset = Some(Utc::now() + chrono::Duration::hours(2));
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), reset)
+        .await?
+        .unwrap();
+    let path = home.path().join("auth.json");
+    let switched = fs::read(&path)?;
+    racing
+        .rotate_on_usage_limit(&racing.auth_owner(), reset)
+        .await?
+        .unwrap();
+    assert!(
+        waiting
+            .follow_account_switch(&waiting.auth_owner(), reset.unwrap())
+            .await?
+            .is_some()
+    );
+    fs::rename(dir.join("plus.json"), dir.join("renamed.json"))?;
+    for session in [racing, waiting, another_session()] {
+        session.prefer_plus().await?;
+        assert_eq!(
+            session.auth_cached().unwrap().get_current_auth_json(),
+            Some(pro.clone())
+        );
+    }
+    assert_eq!(fs::read(path)?, switched);
+    let earlier = Some(Utc::now() + chrono::Duration::minutes(15));
+    assert!(
+        manager
+            .rotate_on_usage_limit(&manager.auth_owner(), earlier)
+            .await?
+            .is_none()
+    );
+    let selected = late
+        .follow_account_switch(&late.auth_owner(), reset.unwrap())
+        .await?
+        .unwrap();
+    assert_eq!(selected.reset, earlier);
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
 async fn usage_limit_leaves_unlisted_and_externally_changed_logins_alone() -> anyhow::Result<()> {
     let server = MockServer::start().await;
     let (home, manager, first) = session(&server).await?;
@@ -515,8 +579,17 @@ async fn usage_limit_leaves_unlisted_and_externally_changed_logins_alone() -> an
     assert!(manager.rotate_on_usage_limit(&owner, None).await?.is_none());
     fs::write(dir.join("a.json"), serde_json::to_vec(&first)?)?;
     let path = home.path().join("auth.json");
+    let mut changed = second_login(first)?;
+    changed.tokens.as_mut().unwrap().access_token = "not-enrolled".into();
+    let second = serde_json::to_vec(&changed)?;
     fs::write(&path, &second)?;
     assert!(manager.rotate_on_usage_limit(&owner, None).await?.is_none());
+    assert!(
+        manager
+            .follow_account_switch(&owner, Utc::now())
+            .await?
+            .is_none()
+    );
     assert_eq!(fs::read(path)?, second);
     assert!(owner.is_current());
     Ok(())

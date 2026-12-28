@@ -196,9 +196,22 @@ pub(crate) async fn handle_response_stream_error(
                 Err(error) => warn!(kind = ?error.kind(), "Could not switch accounts"),
             }
         }
-        let Some(reset) = reset else {
+        let Some(mut reset) = reset else {
             return Err(err);
         };
+        let follow_switch = async |deadline| {
+            let wait_owner = auth.auth_owner();
+            loop {
+                if let Ok(Some(switched)) =
+                    Box::pin(auth.follow_account_switch(&wait_owner, deadline)).await
+                {
+                    return switched;
+                }
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        };
+        let follow = follow_switch(reset);
+        tokio::pin!(follow);
         let margin = TimeDelta::seconds(5);
         while let Ok(remaining) = (reset - Utc::now() + margin).to_std() {
             let seconds = remaining.as_secs() + 1;
@@ -219,6 +232,12 @@ pub(crate) async fn handle_response_stream_error(
             let tick = seconds.saturating_sub(60).clamp(1, 60);
             tokio::select! {
                 _ = tokio::time::sleep(remaining.min(Duration::from_secs(tick))) => {}
+                switched = &mut follow => {
+                    let Some(at) = switched.reset else { break };
+                    owner = switched.owner_generation;
+                    reset = at;
+                    follow.set(follow_switch(reset));
+                }
                 _ = auth_changes.wait_for(|state| state.owner_generation != owner) => break,
             }
         }
