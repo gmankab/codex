@@ -4,7 +4,7 @@
 
 Name:           codex
 Version:        0.180.0
-Release:        4%{?dist}
+Release:        5%{?dist}
 Summary:        Command-line coding agent for the terminal
 
 # Apache-2.0 for Codex, plus statically linked crates listed in LICENSE.dependencies.
@@ -23,6 +23,10 @@ Patch1:         https://github.com/gmankab/codex/commit/63280290f6312827b7c4facf
 Patch2:         https://github.com/gmankab/codex/commit/6848c3bcbb3959d0e251a2293274b79e6fff8d6e.patch
 # Reload credentials with /authreload and rotate accounts on usage limits
 Patch3:         https://github.com/gmankab/codex/commit/e32a83c978197d6c9f2d67e993942616845bccc0.patch
+# Retry requests interrupted by an account switch
+Patch4:         https://github.com/gmankab/codex/commit/d2cca198c3aa6da270a864abf276e8a9dca29e61.patch
+# Prefer available Plus accounts
+Patch5:         https://github.com/gmankab/codex/commit/9639d640f75c892211b219050e340cdedbd65192.patch
 
 ExclusiveArch:  %{rust_arches}
 BuildRequires:  cargo-rpm-macros >= 26
@@ -102,6 +106,9 @@ done
 %{_datadir}/zsh/site-functions/_codex
 
 %changelog
+* Mon Dec 28 2026 Codex Packagers - 0.180.0-5
+- Prefer Plus accounts and retry requests interrupted by an account switch
+
 * Sun Dec 27 2026 Codex Packagers - 0.180.0-4
 - Switch saved ChatGPT accounts on usage limits and retry at the earliest reset
 
