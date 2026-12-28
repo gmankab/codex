@@ -2,6 +2,7 @@ use super::*;
 use crate::auth::storage::FileAuthStorage;
 use crate::auth::storage::get_auth_file;
 use chrono::DateTime;
+use codex_protocol::auth::KnownPlan;
 use std::fs;
 use std::io;
 
@@ -24,6 +25,15 @@ struct LoginFile {
     path: PathBuf,
     id: AccountId,
     auth: AuthDotJson,
+}
+
+fn is_plus(auth: &AuthDotJson) -> bool {
+    auth.tokens.as_ref().is_some_and(|tokens| {
+        matches!(
+            tokens.id_token.chatgpt_plan_type,
+            Some(InternalPlanType::Known(KnownPlan::Plus))
+        )
+    })
 }
 
 impl LoginFile {
@@ -54,27 +64,32 @@ impl AccountRotation {
     fn select<'a>(
         &self,
         accounts: &'a [LoginFile],
-        id: AccountId,
-        reset: Option<DateTime<Utc>>,
+        active: &LoginFile,
+        current: Availability,
     ) -> Option<(&'a LoginFile, Availability)> {
         let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now();
         limits.retain(|_, state| !matches!(state, Availability::LimitedUntil(at) if *at <= now));
-        let exhausted = reset.map_or(Availability::UnknownReset, Availability::LimitedUntil);
-        limits.insert(id, exhausted);
-        let availability = |login: &LoginFile| {
-            limits
+        if current != Availability::Ready {
+            limits.insert(active.id.clone(), current);
+        }
+        let priority = |login: &LoginFile| {
+            let state = limits
                 .get(&login.id)
                 .copied()
-                .unwrap_or(Availability::Ready)
+                .unwrap_or(Availability::Ready);
+            (state, !is_plus(&login.auth))
         };
-        let best = accounts.iter().min_by_key(|login| availability(login))?;
-        let state = availability(best);
-        if state != Availability::Ready {
+        let best = accounts.iter().min_by_key(|login| priority(login))?;
+        let (state, other_plan) = priority(best);
+        if current != Availability::Ready && state != Availability::Ready {
             // Try logins with no deadline just once per pass through the accounts.
             limits.retain(|_, state| *state != Availability::UnknownReset);
         }
-        (state < exhausted).then_some((best, state))
+        (best.id != active.id
+            && state != Availability::UnknownReset
+            && (state, other_plan) < (current, !is_plus(&active.auth)))
+            .then_some((best, state))
     }
 }
 
@@ -107,12 +122,26 @@ impl AuthManager {
         self.rotation.changes.subscribe()
     }
 
-    /// Only rotate file-backed logins explicitly listed in auth.d. A late response
-    /// from a previous request must never mark the new account as exhausted.
+    pub async fn prefer_plus(self: &Arc<Self>) -> io::Result<()> {
+        self.rotate(&self.auth_owner(), Availability::Ready).await?;
+        Ok(())
+    }
+
     pub async fn rotate_on_usage_limit(
         self: &Arc<Self>,
         owner: &AuthOwner,
         reset: Option<DateTime<Utc>>,
+    ) -> io::Result<Option<AccountSwitch>> {
+        let exhausted = reset.map_or(Availability::UnknownReset, Availability::LimitedUntil);
+        self.rotate(owner, exhausted).await
+    }
+
+    /// Only rotate file-backed logins explicitly listed in auth.d. A late response
+    /// from a previous request must never mark the new account as exhausted.
+    async fn rotate(
+        self: &Arc<Self>,
+        owner: &AuthOwner,
+        state: Availability,
     ) -> io::Result<Option<AccountSwitch>> {
         if self.auth_credentials_store_mode != AuthCredentialsStoreMode::File
             || self.has_external_auth()
@@ -135,7 +164,7 @@ impl AuthManager {
         let Some(id) = account_id(&current) else {
             return Ok(None);
         };
-        if self.auth_owner() != *owner {
+        if self.auth_owner() != *owner || (state == Availability::Ready && is_plus(&current)) {
             return Ok(None);
         }
 
@@ -143,7 +172,7 @@ impl AuthManager {
         let Some(saved) = accounts.iter().find(|file| file.id == id) else {
             return Ok(None);
         };
-        let Some((selected, availability)) = self.rotation.select(&accounts, id, reset) else {
+        let Some((selected, availability)) = self.rotation.select(&accounts, saved, state) else {
             return Ok(None);
         };
         let auth = CodexAuth::from_auth_dot_json(

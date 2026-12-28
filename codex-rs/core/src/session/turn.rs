@@ -267,6 +267,16 @@ pub(crate) async fn run_turn(
     // Record results from hooks that finished after the previous turn before this turn's user prompt.
     drain_async_hook_results(&sess, &turn_context, /*before_user_prompt*/ true).await;
 
+    let prefer_plus = async || {
+        if !turn_context.session_source.is_non_root_agent()
+            && turn_context.provider.info().requires_openai_auth
+            && let Some(auth) = turn_context.provider.auth_manager()
+            && let Err(error) = Box::pin(auth.prefer_plus()).await
+        {
+            warn!(kind = ?error.kind(), "Could not switch to a Plus account");
+        }
+    };
+    prefer_plus().await;
     let mut client_session =
         prewarmed_client_session.unwrap_or_else(|| sess.services.model_client.new_session());
     let reads_host_roster = sess.host_roster_reader(&turn_context).is_some();
@@ -590,6 +600,10 @@ pub(crate) async fn run_turn(
     let mut guardian_budget_compacted = false;
     let mut unfinished_plan_id = None;
     loop {
+        // A Plus account may have reset while tools were running.
+        if next_step_context.is_none() {
+            prefer_plus().await;
+        }
         // Note that pending_input would be something like a message the user
         // submitted through the UI while the model was running. Though the UI
         // may support this, the model might not.

@@ -401,16 +401,18 @@ async fn usage_limit_rotates_once_per_account_then_selects_the_earliest_reset() 
     let mut third = first.clone();
     let tokens = third.tokens.as_mut().unwrap();
     tokens.account_id = Some("team".into());
-    tokens.access_token = token("team", "user-3", "plus");
+    tokens.access_token = token("team", "user-3", "prolite");
     tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
     fs::write(dir.join("a.json"), serde_json::to_vec(&old)?)?;
     fs::write(dir.join("b.json"), serde_json::to_vec(&second)?)?;
     fs::write(dir.join("bb.json"), serde_json::to_vec(&second)?)?;
-    fs::write(dir.join("c.json"), serde_json::to_vec(&third)?)?;
+    fs::write(dir.join("0-pro.json"), serde_json::to_vec(&third)?)?;
     fs::write(dir.join("00.json"), b"invalid")?;
     let later = Utc::now() + chrono::Duration::hours(2);
     let first_reset = Utc::now() + chrono::Duration::minutes(15);
     let owner = manager.auth_owner();
+    manager.prefer_plus().await?;
+    assert!(owner.is_current());
     let switch = manager
         .rotate_on_usage_limit(&owner, Some(later))
         .await?
@@ -438,12 +440,14 @@ async fn usage_limit_rotates_once_per_account_then_selects_the_earliest_reset() 
         .await?
         .unwrap();
     assert_eq!(switch.reset, None);
+    manager.prefer_plus().await?;
     assert_eq!(
         manager.auth_cached().unwrap().get_current_auth_json(),
         Some(third)
     );
+    // The current Pro Lite account resets at the same time as the second Plus account.
     let switch = manager
-        .rotate_on_usage_limit(&manager.auth_owner(), Some(later))
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(first_reset))
         .await?
         .unwrap();
     assert_eq!(switch.reset, Some(first_reset));
@@ -453,6 +457,47 @@ async fn usage_limit_rotates_once_per_account_then_selects_the_earliest_reset() 
         Some(second)
     );
     assert!(server.received_requests().await.unwrap().is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+#[serial(codex_auth_env)]
+async fn prefer_plus_on_startup_and_after_a_reset() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let (home, manager, plus) = session(&server).await?;
+    let manager = Arc::new(manager);
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    let mut pro = second_login(plus.clone())?;
+    let tokens = pro.tokens.as_mut().unwrap();
+    tokens.access_token = token("personal", "user-2", "pro");
+    tokens.id_token = parse_chatgpt_jwt_claims(&tokens.access_token)?;
+    fs::write(dir.join("a.json"), serde_json::to_vec(&pro)?)?;
+    fs::write(dir.join("z.json"), serde_json::to_vec(&plus)?)?;
+    fs::copy(dir.join("a.json"), home.path().join("auth.json"))?;
+    manager.reload().await;
+
+    let active = || {
+        manager
+            .auth_cached()
+            .unwrap()
+            .get_current_auth_json()
+            .unwrap()
+    };
+    assert_eq!(active(), pro);
+    manager.prefer_plus().await?;
+    assert_eq!(active(), plus);
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), Some(Utc::now()))
+        .await?;
+    assert_eq!(active(), pro);
+    manager.prefer_plus().await?;
+    assert_eq!(active(), plus);
+    manager
+        .rotate_on_usage_limit(&manager.auth_owner(), None)
+        .await?;
+    manager.prefer_plus().await?;
+    assert_eq!(active(), pro);
     Ok(())
 }
 
