@@ -2,6 +2,8 @@ use super::*;
 use crate::auth::storage::FileAuthStorage;
 use crate::auth::storage::get_auth_file;
 use chrono::DateTime;
+use codex_http_client::ClientRouteClass;
+use codex_http_client::RouteAwareClientPool;
 use codex_protocol::auth::KnownPlan;
 use sha2::Digest;
 use sha2::Sha256;
@@ -20,6 +22,7 @@ enum Availability {
 #[derive(Default)]
 pub(super) struct AccountRotation {
     limits: Mutex<HashMap<AccountId, Availability>>,
+    last_check: Mutex<Option<Instant>>,
     changes: watch::Sender<u64>,
 }
 
@@ -86,8 +89,8 @@ impl AccountRotation {
         current: Availability,
     ) -> Option<(&'a LoginFile, Availability)> {
         let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
-        let now = Utc::now();
-        limits.retain(|_, state| !matches!(state, Availability::LimitedUntil(at) if *at <= now));
+        // A peer can clear a deadline when the server grants an early reset.
+        limits.retain(|_, state| *state == Availability::UnknownReset);
         for login in accounts {
             if let Some(at) = login.reset() {
                 limits.insert(login.id.clone(), Availability::LimitedUntil(at));
@@ -155,6 +158,102 @@ impl AuthManager {
         Ok(())
     }
 
+    // A global reset can restore quota well before the advertised deadline.
+    async fn check_resets(&self, owner: &AuthOwner) -> io::Result<bool> {
+        const INTERVAL: Duration = Duration::from_secs(60);
+        {
+            let mut last = self
+                .rotation
+                .last_check
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if last.is_some_and(|at| at.elapsed() < INTERVAL) {
+                return Ok(false);
+            }
+            *last = Some(Instant::now());
+        }
+        let Some(CodexAuth::Chatgpt(active)) = self.auth_cached() else {
+            return Ok(false);
+        };
+        let Some(current) = active.current_auth_json() else {
+            return Ok(false);
+        };
+        let accounts = self.rotation_accounts()?;
+        let id = account_id(&current);
+        if !accounts.iter().any(|login| Some(&login.id) == id.as_ref()) {
+            return Ok(false);
+        }
+        let base = self
+            .chatgpt_base_url
+            .as_deref()
+            .unwrap_or(ChatGptEnvironment::default().chatgpt_base_url())
+            .trim_end_matches('/');
+        // Never send the other saved accounts' credentials to a custom backend.
+        if !cfg!(test) && ChatGptEnvironment::from_chatgpt_base_url(base).is_err() {
+            return Ok(false);
+        }
+        let client = RouteAwareClientPool::with_chatgpt_cloudflare_cookies_without_redirects_or_request_logging(
+            self.auth_route_config.http_client_factory().clone(), ClientRouteClass::Api,
+        );
+        for login in accounts {
+            let Some(at) = login.reset() else { continue };
+            // Avoid immediately retrying a fresh 429, including model-specific limits.
+            if login
+                .reset_path()
+                .metadata()?
+                .modified()?
+                .elapsed()
+                .unwrap_or_default()
+                < INTERVAL
+            {
+                continue;
+            }
+            if !owner.is_current() {
+                return Ok(false);
+            }
+            let auth = if Some(&login.id) == id.as_ref() {
+                &current
+            } else {
+                &login.auth
+            };
+            let Some(tokens) = &auth.tokens else { continue };
+            let Ok(response) = client
+                .get(format!("{base}/wham/usage"))
+                .headers(crate::default_client::default_headers())
+                .header(
+                    http::header::AUTHORIZATION,
+                    format!("Bearer {}", tokens.access_token),
+                )
+                .header("ChatGPT-Account-Id", login.id.1.as_str())
+                .timeout(Duration::from_secs(5))
+                .send()
+                .await
+            else {
+                continue;
+            };
+            if response.status() != StatusCode::OK {
+                continue;
+            }
+            let Ok(data) = response.json::<serde_json::Value>().await else {
+                continue;
+            };
+            let rate = &data["rate_limit"];
+            if rate["allowed"] == true
+                && rate["limit_reached"] == false
+                && data["account_id"]
+                    .as_str()
+                    .is_none_or(|id| id == login.id.1)
+                && at > Utc::now()
+            {
+                let _commit = active.storage().lock_for_write()?;
+                if owner.is_current() && login.reset() == Some(at) && login.unchanged()? {
+                    fs::remove_file(login.reset_path())?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
     /// A different Codex process can switch the shared file without notifying this manager.
     pub async fn follow_account_switch(
         self: &Arc<Self>,
@@ -192,6 +291,9 @@ impl AuthManager {
         {
             return Ok(None);
         }
+        let rechecked = follow_only
+            && self.auth_owner() == *owner
+            && Box::pin(self.check_resets(owner)).await?;
         let _refresh = self
             .refresh_lock
             .acquire()
@@ -214,19 +316,38 @@ impl AuthManager {
         let storage = active.storage();
         let stored = storage.load_account_grant()?;
         let changed = stored.as_ref() != Some(&current);
-        if follow_only && !changed {
+        if follow_only && !changed && !rechecked {
             return Ok(None);
         }
         let accounts = self.rotation_accounts()?;
         let Some(saved) = accounts.iter().find(|file| file.id == id) else {
             return Ok(None);
         };
+        if rechecked
+            && !changed
+            && saved.reset().is_none()
+            && matches!(
+                self.rotation
+                    .limits
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(&id),
+                Some(Availability::LimitedUntil(_))
+            )
+        {
+            return Ok(Some(AccountSwitch {
+                owner_generation: self.auth_change_state_tx.borrow().owner_generation,
+                reset: None,
+            }));
+        }
         if !follow_only
             && let Availability::LimitedUntil(at) = state
             && saved.reset() != Some(at)
-            && let Err(error) = FileAuthStorage::write_file(saved.reset_path(), &at)
         {
-            tracing::warn!(kind = ?error.kind(), "Could not share the account reset time");
+            let _write = storage.lock_for_write()?;
+            if let Err(error) = FileAuthStorage::write_file(saved.reset_path(), &at) {
+                tracing::warn!(kind = ?error.kind(), "Could not share the account reset time");
+            }
         }
         // Another process may already have moved past our first choice. Follow
         // its enrolled login without replacing the file or restoring stale tokens.
