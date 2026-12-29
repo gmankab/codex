@@ -1,0 +1,54 @@
+name: nix cache
+on:
+  push:
+    tags:
+      - '*'
+permissions:
+  contents: write
+concurrency: codex-nix-cache-${{ github.ref }}
+env:
+  CACHE_URL: https://github.com/${{ github.repository }}/releases/latest/download
+  PUBLIC_KEY: gmankab-codex-1:NOL9Gkt8cbpE14uxy2plRzbwueZiUJ748KjAeKMVP/s=
+  SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+jobs:
+  build:
+    if: github.event.deleted == false
+    runs-on: ubuntu-26.04
+    environment: nix-cache
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: justinthelaw/maximize-github-runner-space@v0.12.5
+        with:
+          skip-components: large-packages,gh-cli,homebrew
+          swapfile-size: 0
+      - uses: ./.github/actions/zram
+      - uses: cachix/install-nix-action@v32.1.1
+      - name: build
+        shell: bash
+        run: |
+          nix build -L --no-write-lock-file ./nix#codex-patched \
+            --extra-substituters $CACHE_URL --extra-trusted-public-keys $PUBLIC_KEY
+          nix copy --to file://$RUNNER_TEMP/cache?compression=zstd ./result
+      - name: sign
+        run: |
+          out=$(readlink -f result)
+          cd $RUNNER_TEMP/cache
+          nix store sign --store file://$PWD --key-file <(printenv SIGNING_KEY) $out
+          nix store verify --store file://$PWD --trusted-public-keys $PUBLIC_KEY --sigs-needed 1 $out
+          name=${out##*/}
+          info=${name%%-*}.narinfo
+          archive=$(awk '/^URL: / {print $2}' $info)
+          mkdir ../assets
+          mv nix-cache-info $archive ../assets/
+          sed 's|^URL: nar/|URL: |' $info > ../assets/$info
+      - uses: softprops/action-gh-release@v3.1.1
+        with:
+          overwrite_files: false
+          preserve_order: true
+          fail_on_unmatched_files: true
+          files: |
+            ${{ runner.temp }}/assets/nix-cache-info
+            ${{ runner.temp }}/assets/*.nar.zst
+            ${{ runner.temp }}/assets/*.narinfo
