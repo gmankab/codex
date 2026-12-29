@@ -4,7 +4,7 @@
 
 Name:           codex
 Version:        0.180.0
-Release:        6%{?dist}
+Release:        7%{?dist}
 Summary:        Command-line coding agent for the terminal
 
 # Apache-2.0 for Codex, plus statically linked crates listed in LICENSE.dependencies.
@@ -29,6 +29,8 @@ Patch4:         https://github.com/gmankab/codex/commit/d2cca198c3aa6da270a864ab
 Patch5:         https://github.com/gmankab/codex/commit/9639d640f75c892211b219050e340cdedbd65192.patch
 # Let processes sharing auth.json follow one another when an account hits a limit
 Patch6:         https://github.com/gmankab/codex/commit/23718509d250ea876b3716978255d15c0c3c1b41.patch
+# Detect early quota resets while waiting
+Patch7:         https://github.com/gmankab/codex/commit/ebbf2d80ab1df5337c58f5b2f1e23772d1e5e6e7.patch
 
 ExclusiveArch:  %{rust_arches}
 BuildRequires:  cargo-rpm-macros >= 26
@@ -108,6 +110,9 @@ done
 %{_datadir}/zsh/site-functions/_codex
 
 %changelog
+* Tue Dec 29 2026 Codex Packagers - 0.180.0-7
+- Resume waiting sessions when ChatGPT restores quota early
+
 * Mon Dec 28 2026 Codex Packagers - 0.180.0-6
 - Share account reset times and wake waiting sessions on account changes
 
