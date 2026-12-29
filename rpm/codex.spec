@@ -4,7 +4,7 @@
 
 Name:           codex
 Version:        0.180.0
-Release:        10%{?dist}
+Release:        11%{?dist}
 Summary:        Command-line coding agent for the terminal
 
 # Apache-2.0 for Codex, plus statically linked crates listed in LICENSE.dependencies.
@@ -37,6 +37,8 @@ Patch8:         https://github.com/gmankab/codex/commit/98ce1eb0900da60456371dae
 Patch9:         https://github.com/gmankab/codex/commit/94796856341ea1e4e766c7f4d9f72b22080a9d96.patch
 # Use the TUI error color for account lookup failures
 Patch10:        https://github.com/gmankab/codex/commit/b6044182410f926c57b2c44d3455cdf40a0134d7.patch
+# Keep /poweroff waiting while Codex background terminals are running
+Patch11:        https://github.com/gmankab/codex/commit/65eebcf61935433842c6e2b8f8ffef9bd1447e49.patch
 
 ExclusiveArch:  %{rust_arches}
 BuildRequires:  cargo-rpm-macros >= 26
@@ -116,6 +118,9 @@ done
 %{_datadir}/zsh/site-functions/_codex
 
 %changelog
+* Tue Dec 29 2026 Codex Packagers - 0.180.0-11
+- Wait for all background terminals before powering off
+
 * Tue Dec 29 2026 Codex Packagers - 0.180.0-10
 - Show /statusall errors in red
 
