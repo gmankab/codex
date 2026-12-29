@@ -1,0 +1,15 @@
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v7
+      - uses: justinthelaw/maximize-github-runner-space@v0.12.3
+        with:
+          cleanup-profile: max
+          skip-components: large-packages
+          swapfile-size: '0'
+      - name: Install build dependencies
+      - uses: ./.github/actions/zram
