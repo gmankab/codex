@@ -632,6 +632,24 @@ impl ChatWidget {
                 crate::app::remote_control::Action::Menu,
             )),
             SlashCommand::Warnings => self.app_event_tx.send(AppEvent::OpenWarnings),
+            SlashCommand::StatusAll => {
+                let tx = self.app_event_tx.clone();
+                let home = self.local_settings.codex_home.to_path_buf();
+                let workspaces = self.config.forced_chatgpt_workspace_id.clone();
+                let clock = self.clock_format;
+                // Saved credentials must not follow a project-supplied endpoint or redirect.
+                let client = codex_backend_client::Client::new_without_redirects(
+                    codex_model_provider::DEFAULT_CHATGPT_BASE_URL,
+                    self.config.http_client_factory(),
+                )
+                .with_user_agent(codex_login::default_client::get_codex_user_agent());
+                tokio::spawn(async move {
+                    let report =
+                        crate::status::status_all(&home, client, workspaces.as_deref(), clock)
+                            .await;
+                    tx.send(AppEvent::InsertHistoryCell(report));
+                });
+            }
             SlashCommand::Status => {
                 let quota_request = self.rate_limit_source().map(|_| uuid::Uuid::new_v4());
                 self.show_status(quota_request);
@@ -1449,6 +1467,7 @@ impl ChatWidget {
         match cmd {
             SlashCommand::Ide
             | SlashCommand::Status
+            | SlashCommand::StatusAll
             | SlashCommand::Daemon
             | SlashCommand::Rc
             | SlashCommand::Pwd

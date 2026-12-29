@@ -3,9 +3,10 @@ source: tui/src/bottom_pane/command_popup.rs
 expression: "format!(\"{buf:?}\")"
 ---
 Buffer {
-    area: Rect { x: 0, y: 0, width: 72, height: 3 },
+    area: Rect { x: 0, y: 0, width: 72, height: 4 },
     content: [
         "› /status      show current session configuration and token usage       ",
+        "  /statusall   show usage limits for all accounts in auth.d             ",
         "  /statusline  configure which items appear in the status line          ",
         "  /stop        stop all background terminals                            ",
     ],
@@ -17,10 +18,14 @@ Buffer {
         x: 3, y: 1, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
         x: 5, y: 1, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 15, y: 1, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
-        x: 62, y: 1, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 59, y: 1, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 3, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
         x: 5, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
         x: 15, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
-        x: 44, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 62, y: 2, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 3, y: 3, fg: Reset, bg: Reset, underline: Reset, modifier: BOLD,
+        x: 5, y: 3, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
+        x: 15, y: 3, fg: Reset, bg: Reset, underline: Reset, modifier: DIM,
+        x: 44, y: 3, fg: Reset, bg: Reset, underline: Reset, modifier: NONE,
     ]
 }

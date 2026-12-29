@@ -433,10 +433,11 @@ impl StatusReport {
                     )];
                 }
 
-                self.format_limit_rows(rows_data, available_inner_width, formatter)
+                Self::format_limit_rows(rows_data, available_inner_width, formatter)
             }
             StatusRateLimitData::Stale(rows_data) => {
-                let mut lines = self.format_limit_rows(rows_data, available_inner_width, formatter);
+                let mut lines =
+                    Self::format_limit_rows(rows_data, available_inner_width, formatter);
                 lines.push(formatter.row(
                     "Warning",
                     vec![Span::from(if state.refreshing_rate_limits {
@@ -468,8 +469,7 @@ impl StatusReport {
         }
     }
 
-    fn format_limit_rows(
-        &self,
+    pub(super) fn format_limit_rows(
         rows: &[StatusRateLimitRow],
         available_inner_width: usize,
         formatter: &FieldFormatter,
