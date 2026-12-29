@@ -1,0 +1,16 @@
+name: Configure zram
+description: Enable 48 GiB of zstd-compressed swap on the Linux runner
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        if ! sudo modprobe zram; then
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "linux-modules-extra-$(uname -r)"
+          sudo modprobe zram
+        fi
+        dev=$(sudo zramctl --find --algorithm zstd --size 48G)
+        sudo mkswap "$dev"
+        sudo swapon --priority 100 "$dev"
+        swapon --show

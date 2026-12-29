@@ -1,15 +1,125 @@
+name: Nix cache
+
 on:
+  push:
+    branches: [workflow]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency: codex-nix-cache
+
 jobs:
   build:
+    if: github.repository == 'gmankab/codex' && github.ref == 'refs/heads/workflow'
     runs-on: ubuntu-26.04
     timeout-minutes: 360
+    outputs:
+      revision: ${{ steps.build.outputs.revision }}
     steps:
-      - uses: actions/checkout@v7
-      - uses: justinthelaw/maximize-github-runner-space@v0.12.3
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: justinthelaw/maximize-github-runner-space@1405e66dd76b2abd1af227ecae08ffcea76a934d # v0.12.5
         with:
           cleanup-profile: max
-          skip-components: large-packages
+          skip-components: large-packages,gh-cli
           swapfile-size: '0'
-      - name: Install build dependencies
       - uses: ./.github/actions/zram
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build the published stable revision
+        id: build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rev=$(gh api "repos/$GITHUB_REPOSITORY/commits/stable" --jq .sha)
+          echo "revision=$rev" >> "$GITHUB_OUTPUT"
+          df -h /nix
+          nix build -L --no-write-lock-file "github:$GITHUB_REPOSITORY/$rev?dir=nix#codex-patched"
+          ./result/bin/codex --version
+
+      - name: Prepare the Codex release assets
+        run: |
+          out=$(readlink -f result)
+          # Only Codex is custom. Clients get the signed dependencies from cache.nixos.org.
+          nix path-info -r "$out" | grep -vxF "$out" | nix store verify --stdin --no-contents --sigs-needed 1
+          cache="$RUNNER_TEMP/cache"
+          nix copy --to "file://$cache?compression=zstd" "$out"
+          hash=$(basename "$out" | cut -d- -f1)
+          info="$cache/$hash.narinfo"
+          archive=$(awk '/^URL: / {print $2}' "$info")
+          mkdir assets
+          mv "$cache/nix-cache-info" "$cache/$archive" assets/
+          # Release assets share a flat namespace.
+          sed 's|^URL: nar/|URL: |' "$info" > "assets/$hash.narinfo"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nix-cache
+          path: assets/
+          compression-level: 0
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-26.04
+    environment: nix-cache
+    permissions:
+      contents: write
+    env:
+      CACHE_URL: https://github.com/${{ github.repository }}/releases/download/nix-cache
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: nix-cache
+          path: assets
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Check the expected store path
+        env:
+          REVISION: ${{ needs.build.outputs.revision }}
+        run: |
+          out=$(nix eval --raw "github:$GITHUB_REPOSITORY/$REVISION?dir=nix#codex-patched.outPath")
+          nix store verify --store "file://$PWD/assets" --no-trust "$out"
+          echo "OUT=$out" >> "$GITHUB_ENV"
+
+      - name: Sign the verified package
+        env:
+          SIGNING_KEY: ${{ secrets.NIX_CACHE_SIGNING_KEY }}
+        run: |
+          umask 077
+          key=$(mktemp)
+          trap 'rm -f "$key"' EXIT
+          printf '%s' "$SIGNING_KEY" > "$key"
+          nix store sign --store "file://$PWD/assets" --key-file "$key" "$OUT"
+          public=$(nix key convert-secret-to-public < "$key")
+          echo "PUBLIC_KEY=$public" >> "$GITHUB_ENV"
+
+      - name: Publish the signed cache
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          nix store verify --store "file://$PWD/assets" --trusted-public-keys "$PUBLIC_KEY" --sigs-needed 1 "$OUT"
+          if gh release view nix-cache --json assets --jq '.assets[].name' > existing; then
+            for asset in assets/*.nar.zst assets/*.narinfo; do
+              if ! grep -Fxq "$(basename "$asset")" existing; then
+                gh release upload nix-cache "$asset"
+              fi
+            done
+          else
+            cat > notes.md <<EOF
+          Signed Nix cache for Codex on x86_64 Linux. Add these lines to /etc/nix/nix.conf and restart the Nix daemon.
+
+              extra-substituters = $CACHE_URL
+              extra-trusted-public-keys = $PUBLIC_KEY
+
+          Install the stable package with
+
+              nix profile add 'github:$GITHUB_REPOSITORY/stable?dir=nix#codex-patched'
+          EOF
+            gh release create nix-cache --prerelease --latest=false --target "$GITHUB_SHA" \
+              --title 'Codex Nix binary cache' --notes-file notes.md \
+              assets/nix-cache-info assets/*.nar.zst assets/*.narinfo
+          fi
+          nix store verify --store "$CACHE_URL" --trusted-public-keys "$PUBLIC_KEY" --sigs-needed 1 "$OUT"
