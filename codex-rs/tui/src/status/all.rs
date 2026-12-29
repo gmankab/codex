@@ -49,7 +49,7 @@ impl HistoryCell for Accounts {
                     let rows = StatusReport::format_limit_rows(rows, width, &formatter);
                     lines.extend(formatter.layout(rows, width, "  ").lines);
                 }
-                Err(message) => lines.push(format!("  {message}").yellow().into()),
+                Err(message) => lines.push(format!("  {message}").red().into()),
             }
         }
         lines
