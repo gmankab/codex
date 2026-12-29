@@ -6,6 +6,7 @@ use crate::status::all_accounts_limited;
 use codex_backend_client::Client;
 use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::ScanOutcome;
+use codex_utils_process::Activity;
 use std::fs;
 use std::fs::File;
 use std::fs::TryLockError;
@@ -71,7 +72,7 @@ pub(crate) fn command(
         }
     });
     Ok(
-        "Poweroff scheduled when all Codex sessions finish or all accounts hit limits. Keep this session open. Use /poweroff cancel to stop it.",
+        "Poweroff scheduled when all Codex sessions finish or all accounts hit limits. Background terminals must finish first. Keep this session open. Use /poweroff cancel to stop it.",
     )
 }
 
@@ -94,15 +95,10 @@ impl Request {
         )));
     }
 
-    async fn idle(&self, proc_root: &Path) -> io::Result<bool> {
-        let file = codex_utils_process::active_turns_lock(&self.home)?;
-        match file.try_lock() {
-            Ok(()) => drop(file),
-            Err(TryLockError::WouldBlock) => return Ok(false),
-            Err(TryLockError::Error(err)) => return Err(err),
-        }
+    async fn activity(&self, proc_root: &Path) -> io::Result<Option<Activity>> {
+        let home = self.home.clone();
         let proc_root = proc_root.to_owned();
-        tokio::task::spawn_blocking(move || other_instances_idle(&proc_root))
+        tokio::task::spawn_blocking(move || activity(&home, &proc_root))
             .await
             .map_err(io::Error::other)?
     }
@@ -114,26 +110,28 @@ impl Request {
     async fn wait(&self, proc_root: &Path) -> io::Result<bool> {
         let mut next_check = Instant::now();
         'watch: while !self.cancelled()? {
-            let idle = self.idle(proc_root).await?;
-            if !idle {
-                if Instant::now() < next_check {
+            let mut active = self.activity(proc_root).await?;
+            let reason = match active {
+                None => "All Codex sessions finished",
+                Some(Activity::Turn) if Instant::now() >= next_check => {
+                    next_check = Instant::now() + QUOTA_POLL;
+                    if !self.limited().await
+                        || self.activity(proc_root).await? == Some(Activity::Terminal)
+                    {
+                        sleep(POLL).await;
+                        continue;
+                    }
+                    "All accounts reached their limits"
+                }
+                Some(_) => {
                     sleep(POLL).await;
                     continue;
                 }
-                next_check = Instant::now() + QUOTA_POLL;
-                if !self.limited().await {
-                    sleep(POLL).await;
-                    continue;
-                }
-            }
+            };
             if self.cancelled()? {
                 return Ok(false);
             }
-            let reason = if idle {
-                "All Codex sessions finished"
-            } else {
-                "All accounts reached their limits"
-            };
+            let idle = active.is_none();
             self.notify(format!(
                 "{reason}. Powering off in {} seconds. Run /poweroff cancel to stop it.",
                 GRACE.as_secs()
@@ -144,24 +142,36 @@ impl Request {
                 if self.cancelled()? {
                     return Ok(false);
                 }
-                if idle && !self.idle(proc_root).await? {
+                active = self.activity(proc_root).await?;
+                if active == Some(Activity::Terminal) || (idle && active.is_some()) {
                     self.notify("Work resumed. Poweroff postponed.".into());
                     continue 'watch;
                 }
             }
-            if idle || self.idle(proc_root).await? || self.limited().await {
-                return Ok(!self.cancelled()?);
+            if active.is_some() {
+                if !self.limited().await {
+                    self.notify("Account limits changed. Poweroff postponed.".into());
+                    next_check = Instant::now() + QUOTA_POLL;
+                    continue;
+                }
+                // A terminal may have started during the final network request.
+                if self.activity(proc_root).await? == Some(Activity::Terminal) {
+                    self.notify("Work resumed. Poweroff postponed.".into());
+                    continue;
+                }
             }
-            self.notify("Account limits changed. Poweroff postponed.".into());
-            next_check = Instant::now() + QUOTA_POLL;
+            return Ok(!self.cancelled()?);
         }
         Ok(false)
     }
 }
 
-// Older Codex versions have no activity lock. Check only the rollouts held
-// open by this user's live Codex processes, never abandoned session files.
-fn other_instances_idle(proc_root: &Path) -> io::Result<bool> {
+// A running terminal takes precedence over turns, including in other Codex homes.
+fn activity(home: &Path, proc_root: &Path) -> io::Result<Option<Activity>> {
+    if Activity::Terminal.is_active(home)? {
+        return Ok(Some(Activity::Terminal));
+    }
+    let mut active = Activity::Turn.is_active(home)?.then_some(Activity::Turn);
     let uid = fs::metadata("/proc/self")?.uid();
     let exe = std::env::current_exe()?;
     for entry in fs::read_dir(proc_root)? {
@@ -183,6 +193,9 @@ fn other_instances_idle(proc_root: &Path) -> io::Result<bool> {
         let older = fs::read_link(process.join("exe"))
             .ok()
             .is_none_or(|other| other != exe);
+        if older && has_terminal_child(proc_root, &process)? {
+            return Ok(Some(Activity::Terminal));
+        }
         let fds = match fs::read_dir(process.join("fd")) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
             other => other?,
@@ -192,18 +205,45 @@ fn other_instances_idle(proc_root: &Path) -> io::Result<bool> {
             let Ok(path) = fs::read_link(&fd) else {
                 continue;
             };
-            if path.ends_with("active-turns.lock") {
-                return Ok(false);
+            if path.ends_with(Activity::Terminal.lock_name()) {
+                return Ok(Some(Activity::Terminal));
             }
-            if older
-                && codex_rollout::rollout_id_from_path(&path).is_some()
-                && !rollout_idle(File::open(fd)?)?
+            if path.ends_with(Activity::Turn.lock_name())
+                || (active.is_none()
+                    && older
+                    && codex_rollout::rollout_id_from_path(&path).is_some()
+                    && !rollout_idle(File::open(fd)?)?)
             {
-                return Ok(false);
+                active = Some(Activity::Turn);
             }
         }
     }
-    Ok(true)
+    Ok(active)
+}
+
+// Older builds start both piped commands and PTYs in a new Unix session.
+// Only inspect direct children so long-lived helpers such as MCP servers
+// sharing the parent's session do not keep the machine awake.
+fn has_terminal_child(proc_root: &Path, process: &Path) -> io::Result<bool> {
+    let tasks = match fs::read_dir(process.join("task")) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        other => other?,
+    };
+    for task in tasks {
+        let Ok(children) = fs::read_to_string(task?.path().join("children")) else {
+            continue;
+        };
+        for pid in children.split_ascii_whitespace() {
+            // Field 6 is the session ID. The command name can contain spaces and ')'.
+            if let Ok(stat) = fs::read_to_string(proc_root.join(pid).join("stat"))
+                && let Some((_, fields)) = stat.rsplit_once(") ")
+                && fields.split_ascii_whitespace().nth(3) == Some(pid)
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn rollout_idle(file: File) -> io::Result<bool> {

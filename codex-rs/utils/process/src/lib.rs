@@ -4,25 +4,49 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
+use std::fs::TryLockError;
 use std::io;
 use std::path::Path;
 use std::process::Command;
 
-/// Each running turn holds a shared lock. An idle check tries the exclusive
-/// lock on a separate descriptor, so crashes cannot leave a stale busy flag.
-pub fn active_turns_lock(codex_home: &Path) -> io::Result<File> {
-    File::options()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(codex_home.join("active-turns.lock"))
+/// Terminals can outlive a turn and must finish even when quota runs out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Activity {
+    Turn,
+    Terminal,
 }
 
-pub fn track_active_turn(codex_home: &Path) -> io::Result<File> {
-    let file = active_turns_lock(codex_home)?;
-    file.lock_shared()?;
-    Ok(file)
+impl Activity {
+    pub fn lock_name(self) -> &'static str {
+        match self {
+            Self::Turn => "active-turns.lock",
+            Self::Terminal => "active-terminals.lock",
+        }
+    }
+
+    fn open(self, home: &Path) -> io::Result<File> {
+        File::options()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(home.join(self.lock_name()))
+    }
+
+    /// Each operation holds a shared lock until it finishes or the process exits.
+    pub fn track(self, home: &Path) -> io::Result<File> {
+        let file = self.open(home)?;
+        file.lock_shared()?;
+        Ok(file)
+    }
+
+    pub fn is_active(self, home: &Path) -> io::Result<bool> {
+        match self.open(home)?.try_lock() {
+            Ok(()) => Ok(false),
+            Err(TryLockError::WouldBlock) => Ok(true),
+            Err(TryLockError::Error(err)) => Err(err),
+        }
+    }
 }
 
 /// Construct a background command, suppressing console allocation on Windows.

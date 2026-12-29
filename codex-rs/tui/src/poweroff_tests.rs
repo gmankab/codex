@@ -17,8 +17,8 @@ async fn poweroff_waits_for_every_turn_and_restarts_the_grace_period() -> io::Re
     let home = tempfile::tempdir()?;
     let proc = home.path().join("proc");
     fs::create_dir(&proc)?;
-    let first = codex_utils_process::track_active_turn(home.path())?;
-    let second = codex_utils_process::track_active_turn(home.path())?;
+    let first = Activity::Turn.track(home.path())?;
+    let second = Activity::Turn.track(home.path())?;
     let (tx, mut rx) = unbounded_channel();
     let request = Request {
         home: home.path().to_owned(),
@@ -36,15 +36,17 @@ async fn poweroff_waits_for_every_turn_and_restarts_the_grace_period() -> io::Re
         let Some(AppEvent::InsertHistoryCell(_)) = rx.recv().await else {
             panic!("expected countdown")
         };
-        let new_turn = codex_utils_process::track_active_turn(home.path()).unwrap();
-        let Some(AppEvent::InsertHistoryCell(cell)) = rx.recv().await else {
-            panic!("expected postponement")
-        };
-        assert!(cell.raw_lines()[0].to_string().contains("postponed"));
-        drop(new_turn);
-        let Some(AppEvent::InsertHistoryCell(_)) = rx.recv().await else {
-            panic!("expected second countdown")
-        };
+        for kind in [Activity::Turn, Activity::Terminal] {
+            let work = kind.track(home.path()).unwrap();
+            let Some(AppEvent::InsertHistoryCell(cell)) = rx.recv().await else {
+                panic!("expected postponement")
+            };
+            assert!(cell.raw_lines()[0].to_string().contains("postponed"));
+            drop(work);
+            let Some(AppEvent::InsertHistoryCell(_)) = rx.recv().await else {
+                panic!("expected fresh countdown")
+            };
+        }
         Instant::now()
     };
     let (ready, restarted) = tokio::join!(request.wait(&proc), work);
@@ -89,19 +91,49 @@ fn poweroff_includes_open_rollouts_from_older_instances() -> io::Result<()> {
     let rollout = root.join(format!("rollout-2026-12-26T17-15-00-{id}.jsonl"));
     let started = r#"{"type":"event_msg","payload":{"type":"task_started"}}"#;
     fs::write(&rollout, started)?;
-    assert!(other_instances_idle(root)?);
+    assert_eq!(activity(root, root)?, None);
     let descriptor = process.join("fd/8");
     symlink(&rollout, &descriptor)?;
-    assert!(!other_instances_idle(root)?);
+    assert_eq!(activity(root, root)?, Some(Activity::Turn));
     for event in ["task_complete", "turn_aborted"] {
         let end = serde_json::json!({"type":"event_msg","payload":{"type":event}});
         fs::write(&rollout, format!("{started}\n{end}\n"))?;
-        assert!(other_instances_idle(root)?);
+        assert_eq!(activity(root, root)?, None);
         fs::write(&rollout, format!("{end}\n{started}\n"))?;
-        assert!(!other_instances_idle(root)?);
+        assert_eq!(activity(root, root)?, Some(Activity::Turn));
     }
     fs::remove_file(descriptor)?;
-    assert!(other_instances_idle(root)?);
+    assert_eq!(activity(root, root)?, None);
+    Ok(())
+}
+
+#[test]
+fn poweroff_waits_for_terminals_across_homes_and_older_instances() -> io::Result<()> {
+    let home = tempfile::tempdir()?;
+    let root = home.path();
+    let process = root.join("234");
+    fs::create_dir_all(process.join("fd"))?;
+    fs::create_dir_all(process.join("task/235"))?;
+    fs::write(process.join("comm"), "codex\n")?;
+    symlink("/old/codex", process.join("exe"))?;
+    let _turn = Activity::Turn.track(root)?;
+    let first = Activity::Terminal.track(root)?;
+    let second = Activity::Terminal.track(root)?;
+    drop(first);
+    assert_eq!(activity(root, root)?, Some(Activity::Terminal));
+    drop(second);
+    let descriptor = process.join("fd/9");
+    symlink("/other/home/active-terminals.lock", &descriptor)?;
+    assert_eq!(activity(root, root)?, Some(Activity::Terminal));
+    fs::remove_file(descriptor)?;
+    fs::create_dir(root.join("300"))?;
+    fs::write(process.join("task/235/children"), "299 300 ")?;
+    fs::write(root.join("300/stat"), "300 (helper) S 234 234 234 0")?;
+    assert_eq!(activity(root, root)?, Some(Activity::Turn));
+    fs::write(root.join("300/stat"), "300 (test ) build) S 234 300 300 0")?;
+    assert_eq!(activity(root, root)?, Some(Activity::Terminal));
+    fs::remove_file(root.join("300/stat"))?;
+    assert_eq!(activity(root, root)?, Some(Activity::Turn));
     Ok(())
 }
 
@@ -113,7 +145,7 @@ async fn poweroff_rechecks_limits_before_stopping_a_busy_machine() -> anyhow::Re
     use wiremock::matchers::method;
 
     let home = tempfile::tempdir()?;
-    let _active = codex_utils_process::track_active_turn(home.path())?;
+    let _active = Activity::Turn.track(home.path())?;
     fs::write(
         home.path().join("auth.json"),
         serde_json::json!({"tokens": {
@@ -122,9 +154,12 @@ async fn poweroff_rechecks_limits_before_stopping_a_busy_machine() -> anyhow::Re
         }})
         .to_string(),
     )?;
-    for restored in [false, true] {
+    for (restored, new_terminal) in [(false, false), (true, false), (false, true)] {
         let server = MockServer::start().await;
-        for allowed in [false, restored] {
+        for allowed in [false, restored]
+            .into_iter()
+            .take(if new_terminal { 1 } else { 2 })
+        {
             Mock::given(method("GET"))
                 .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
                     "plan_type": "plus",
@@ -153,14 +188,17 @@ async fn poweroff_rechecks_limits_before_stopping_a_busy_machine() -> anyhow::Re
             event = rx.recv() => assert!(matches!(event, Some(AppEvent::InsertHistoryCell(_)))),
             _ = sleep(Duration::from_secs(10)) => panic!("missing poweroff countdown"),
         }
+        let _terminal = new_terminal
+            .then(|| Activity::Terminal.track(home.path()))
+            .transpose()?;
         tokio::time::pause();
         tokio::time::advance(GRACE + POLL).await;
         tokio::time::resume();
         tokio::select! {
-            ready = &mut wait => assert!(!restored && ready?),
+            ready = &mut wait => assert!(!restored && !new_terminal && ready?),
             event = rx.recv() => {
                 let Some(AppEvent::InsertHistoryCell(cell)) = event else { panic!("missing postponement") };
-                assert!(restored && cell.raw_lines()[0].to_string().contains("postponed"));
+                assert!((restored || new_terminal) && cell.raw_lines()[0].to_string().contains("postponed"));
             }
             _ = sleep(Duration::from_secs(10)) => panic!("missing poweroff decision"),
         }

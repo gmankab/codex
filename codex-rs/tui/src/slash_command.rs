@@ -132,7 +132,7 @@ impl SlashCommand {
             SlashCommand::Status => "show current session configuration and token usage",
             SlashCommand::StatusAll => "show usage limits for all accounts in auth.d",
             SlashCommand::Poweroff => {
-                "power off when all sessions finish or all accounts hit limits"
+                "wait for terminals, then power off when idle or out of quota"
             }
             SlashCommand::Cd => "change the current working directory",
             SlashCommand::Pwd => "show the current working directory",

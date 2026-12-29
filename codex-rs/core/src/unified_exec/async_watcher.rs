@@ -150,12 +150,19 @@ pub(crate) fn exit_watcher(
     let exit_token = process.cancellation_token();
     let output_drained = process.output_drained_notify();
     let interaction_lock = process.interaction_lock();
+    // Acquire before spawning the watcher so the turn can finish immediately.
+    #[cfg(target_os = "linux")]
+    let terminal = codex_utils_process::Activity::Terminal
+        .track(turn_ref.config.codex_home.as_path())
+        .inspect_err(|err| tracing::warn!("Could not track background terminal: {err}"));
 
     async move {
         let _publication = publication;
         exit_token.cancelled().await;
         output_drained.notified().await;
         process.wait_for_graceful_termination().await;
+        #[cfg(target_os = "linux")]
+        drop(terminal);
         // Deferred network denial deliberately remains observable for a short
         // window after process exit. Do not classify the terminal event until
         // that monitor has settled, even when output closes immediately.
