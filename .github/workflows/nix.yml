@@ -42,14 +42,13 @@ jobs:
       - name: Prepare the Codex release assets
         run: |
           out=$(readlink -f result)
-          # Only Codex is custom. Clients get the signed dependencies from cache.nixos.org.
-          nix path-info -r "$out" | grep -vxF "$out" | nix store verify --stdin --no-contents --sigs-needed 1
+          mkdir assets
+          nix path-info -r "$out" | grep -vxF "$out" > assets/dependencies
           cache="$RUNNER_TEMP/cache"
           nix copy --to "file://$cache?compression=zstd" "$out"
           hash=$(basename "$out" | cut -d- -f1)
           info="$cache/$hash.narinfo"
           archive=$(awk '/^URL: / {print $2}' "$info")
-          mkdir assets
           mv "$cache/nix-cache-info" "$cache/$archive" assets/
           # Release assets share a flat namespace.
           sed 's|^URL: nar/|URL: |' "$info" > "assets/$hash.narinfo"
@@ -75,12 +74,14 @@ jobs:
           name: nix-cache
           path: assets
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
-      - name: Check the expected store path
+      - name: Verify the Codex output and its public dependencies
         env:
           REVISION: ${{ needs.build.outputs.revision }}
         run: |
           out=$(nix eval --raw "github:$GITHUB_REPOSITORY/$REVISION?dir=nix#codex-patched.outPath")
           nix store verify --store "file://$PWD/assets" --no-trust "$out"
+          # The Nix installer imports some paths without local cache signatures.
+          nix store verify --store https://cache.nixos.org --no-contents --sigs-needed 1 --stdin < assets/dependencies
           echo "OUT=$out" >> "$GITHUB_ENV"
 
       - name: Sign the verified package
