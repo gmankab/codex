@@ -2111,6 +2111,23 @@ async fn slash_exit_aliases_request_exit() {
 }
 
 #[tokio::test]
+#[cfg(target_os = "linux")]
+async fn poweroff_arms_and_cancels_without_interrupting_the_turn() {
+    let (mut chat, mut rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    for (input, expected) in [
+        ("/poweroff", "Poweroff scheduled"),
+        ("/poweroff cancel", "Poweroff cancelled"),
+    ] {
+        submit_composer_text(&mut chat, input);
+        let cells = drain_insert_history(&mut rx);
+        assert!(lines_to_single_string(&cells[0]).contains(expected));
+    }
+    assert!(chat.bottom_pane.is_task_running());
+    assert!(ops.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn status_all_during_a_turn_only_prints_local_output() {
     let (mut chat, mut rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.bottom_pane.set_task_running(/*running*/ true);

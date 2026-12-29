@@ -127,3 +127,53 @@ async fn status_all_reads_each_login_without_switching_or_leaking_credentials() 
     assert_eq!(fs::read_to_string(dir.join("a.json"))?, login("a", "stale"));
     Ok(())
 }
+
+#[tokio::test]
+async fn poweroff_requires_a_live_denial_for_each_account() -> anyhow::Result<()> {
+    let server = MockServer::start().await;
+    let home = tempfile::tempdir()?;
+    let client = Client::new_without_redirects(
+        format!("{}/backend-api", server.uri()),
+        HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
+    );
+    let limited = || all_accounts_limited(home.path(), &client, None);
+    assert!(!limited().await);
+    let dir = home.path().join("auth.d");
+    fs::create_dir(&dir)?;
+    fs::write(home.path().join("auth.json"), login("a", "fresh"))?;
+    fs::write(dir.join("a.json"), login("a", "stale"))?;
+    fs::write(dir.join("b.json"), login("b", "second"))?;
+    fs::write(dir.join(".old.reset"), "2099-01-01")?;
+    let response = |allowed: bool| {
+        ResponseTemplate::new(200).set_body_json(json!({
+            "plan_type": "plus",
+            "rate_limit": {"allowed": allowed, "limit_reached": !allowed}
+        }))
+    };
+    for (reply, expected) in [
+        (response(true), false),
+        (ResponseTemplate::new(401), false),
+        (
+            ResponseTemplate::new(200).set_body_json(json!({"plan_type":"plus"})),
+            false,
+        ),
+        (response(false), true),
+    ] {
+        server.reset().await;
+        Mock::given(header("authorization", "Bearer fresh"))
+            .respond_with(response(false))
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(header("authorization", "Bearer second"))
+            .respond_with(reply)
+            .expect(1)
+            .mount(&server)
+            .await;
+        assert_eq!(limited().await, expected);
+        server.verify().await;
+    }
+    fs::write(dir.join("0.json"), "broken")?;
+    assert!(!limited().await);
+    Ok(())
+}

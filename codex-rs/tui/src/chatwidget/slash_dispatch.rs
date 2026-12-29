@@ -594,6 +594,7 @@ impl ChatWidget {
                 self.request_quit_without_confirmation();
             }
             SlashCommand::AuthReload => self.app_event_tx.send(AppEvent::ReloadAccount),
+            SlashCommand::Poweroff => self.handle_poweroff("", source),
             SlashCommand::Logout => {
                 self.app_event_tx.send(AppEvent::Logout);
             }
@@ -637,12 +638,7 @@ impl ChatWidget {
                 let home = self.local_settings.codex_home.to_path_buf();
                 let workspaces = self.config.forced_chatgpt_workspace_id.clone();
                 let clock = self.clock_format;
-                // Saved credentials must not follow a project-supplied endpoint or redirect.
-                let client = codex_backend_client::Client::new_without_redirects(
-                    codex_model_provider::DEFAULT_CHATGPT_BASE_URL,
-                    self.config.http_client_factory(),
-                )
-                .with_user_agent(codex_login::default_client::get_codex_user_agent());
+                let client = self.saved_accounts_client();
                 tokio::spawn(async move {
                     let report =
                         crate::status::status_all(&home, client, workspaces.as_deref(), clock)
@@ -920,6 +916,7 @@ impl ChatWidget {
         }
         self.picker_usage_mut().record_command(cmd.command());
         match cmd {
+            SlashCommand::Poweroff => self.handle_poweroff(trimmed, source),
             SlashCommand::Rc => self.add_error_message(
                 "Open /rc and choose Disable to turn off remote control.".into(),
             ),
@@ -1443,6 +1440,40 @@ impl ChatWidget {
         }
     }
 
+    fn saved_accounts_client(&self) -> codex_backend_client::Client {
+        // Saved credentials must not follow a project-supplied endpoint or redirect.
+        codex_backend_client::Client::new_without_redirects(
+            codex_model_provider::DEFAULT_CHATGPT_BASE_URL,
+            self.config.http_client_factory(),
+        )
+        .with_user_agent(codex_login::default_client::get_codex_user_agent())
+    }
+
+    fn handle_poweroff(&mut self, args: &str, source: SlashCommandDispatchSource) {
+        if source != SlashCommandDispatchSource::Live
+            || self
+                .remote_connection
+                .as_ref()
+                .is_some_and(|remote| !remote.is_local_daemon)
+        {
+            self.add_error_message("Run /poweroff directly in a local session.".into());
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        match crate::poweroff::command(
+            args,
+            self.local_settings.codex_home.to_path_buf(),
+            self.app_event_tx.clone(),
+            self.saved_accounts_client(),
+            self.config.forced_chatgpt_workspace_id.clone(),
+        ) {
+            Ok(message) => self.add_info_message(message.into(), None),
+            Err(err) => self.add_error_message(err.to_string()),
+        }
+        #[cfg(not(target_os = "linux"))]
+        self.add_error_message(format!("/poweroff {args} requires Linux."));
+    }
+
     fn ensure_usage_command_available(&mut self) -> bool {
         if self.usage_command_available() {
             return true;
@@ -1537,6 +1568,7 @@ impl ChatWidget {
             | SlashCommand::Quit
             | SlashCommand::Exit
             | SlashCommand::AuthReload
+            | SlashCommand::Poweroff
             | SlashCommand::Logout
             | SlashCommand::Mention
             | SlashCommand::Skills

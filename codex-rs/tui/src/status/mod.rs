@@ -16,6 +16,7 @@ pub(crate) mod remote_connection;
 mod thread_usage;
 
 pub(crate) use account::StatusAccountDisplay;
+pub(crate) use all::all_accounts_limited;
 pub(crate) use all::status_all;
 pub(crate) use card::StatusReport;
 #[cfg(test)]

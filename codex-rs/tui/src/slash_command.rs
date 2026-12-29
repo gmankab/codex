@@ -77,6 +77,7 @@ pub enum SlashCommand {
     Plugins,
     #[strum(serialize = "authreload")]
     AuthReload,
+    Poweroff,
     Logout,
     Quit,
     Exit,
@@ -130,6 +131,9 @@ impl SlashCommand {
             SlashCommand::Warnings => "view retained warnings and diagnostic details",
             SlashCommand::Status => "show current session configuration and token usage",
             SlashCommand::StatusAll => "show usage limits for all accounts in auth.d",
+            SlashCommand::Poweroff => {
+                "power off when all sessions finish or all accounts hit limits"
+            }
             SlashCommand::Cd => "change the current working directory",
             SlashCommand::Pwd => "show the current working directory",
             SlashCommand::Usage => "view ChatGPT account analytics",
@@ -211,6 +215,7 @@ impl SlashCommand {
                 | SlashCommand::Side
                 | SlashCommand::Btw
                 | SlashCommand::Resume
+                | SlashCommand::Poweroff
                 | SlashCommand::Rc
         )
     }
@@ -268,6 +273,7 @@ impl SlashCommand {
                 | SlashCommand::Status
                 | SlashCommand::StatusAll
                 | SlashCommand::AuthReload
+                | SlashCommand::Poweroff
                 | SlashCommand::Rc
                 | SlashCommand::Warnings
                 | SlashCommand::DebugConfig
@@ -334,6 +340,7 @@ impl SlashCommand {
             | SlashCommand::Apps
             | SlashCommand::Plugins
             | SlashCommand::AuthReload
+            | SlashCommand::Poweroff
             | SlashCommand::Title
             | SlashCommand::Statusline
             | SlashCommand::AutoReview
@@ -354,6 +361,7 @@ impl SlashCommand {
     fn is_visible(self) -> bool {
         match self {
             SlashCommand::Copy => !cfg!(target_os = "android"),
+            SlashCommand::Poweroff => cfg!(target_os = "linux"),
             SlashCommand::App => cfg!(any(target_os = "macos", target_os = "windows")),
             SlashCommand::Voice => true,
             SlashCommand::Rollout | SlashCommand::TestApproval => cfg!(debug_assertions),

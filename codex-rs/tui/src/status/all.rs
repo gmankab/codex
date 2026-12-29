@@ -12,13 +12,16 @@ use crate::history_cell::HistoryCell;
 use chrono::Local;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_backend_client::Client;
+use codex_backend_client::RateLimitsWithResetCredits;
 use codex_login::AuthDotJson;
 use codex_login::TokenData;
+use codex_protocol::account::PlanType;
 use codex_protocol::auth::AuthMode;
 use futures::StreamExt;
 use ratatui::prelude::*;
 use ratatui::style::Stylize;
 use std::path::Path;
+use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug)]
@@ -74,14 +77,18 @@ fn account_id(login: &TokenData) -> Option<&str> {
         .filter(|id| !id.is_empty())
 }
 
-async fn limits(
+struct AccountUsage {
+    selected: bool,
+    plan: Option<PlanType>,
+    data: Result<RateLimitsWithResetCredits, &'static str>,
+}
+
+async fn fetch_usage(
     path: &Path,
     active: Option<&TokenData>,
     workspaces: Option<&[String]>,
     mut client: Client,
-    clock: ClockFormat,
-    heading: &mut Line<'static>,
-) -> Result<Vec<StatusRateLimitRow>, &'static str> {
+) -> Result<AccountUsage, &'static str> {
     let saved = read_login(path).await.ok_or("Invalid ChatGPT login")?;
     let id = account_id(&saved).ok_or("Missing account ID")?;
     if workspaces.is_some_and(|ids| !ids.iter().any(|allowed| allowed == id)) {
@@ -93,9 +100,6 @@ async fn limits(
             && t.id_token.chatgpt_user_id == saved.id_token.chatgpt_user_id;
         account_id(t) == Some(id) && (same_user || t.access_token == saved.access_token)
     });
-    if selected.is_some() {
-        heading.push_span(" · active".green());
-    }
     let tokens = selected.unwrap_or(&saved);
     if tokens.id_token.is_fedramp_account() {
         client = client.with_fedramp_routing_header();
@@ -115,19 +119,36 @@ async fn limits(
         if data.account_id.as_deref().is_some_and(|other| other != id) {
             Err("Account mismatch")
         } else {
-            Ok(data.rate_limits)
+            Ok(data)
         }
     });
     let plan = usage
         .as_ref()
         .ok()
-        .and_then(|limits| limits.iter().find_map(|r| r.plan_type))
+        .and_then(|data| data.rate_limits.iter().find_map(|r| r.plan_type))
         .or_else(|| tokens.id_token.chatgpt_plan_type.clone().map(Into::into));
-    if let Some(plan) = plan {
+    Ok(AccountUsage {
+        selected: selected.is_some(),
+        plan,
+        data: usage,
+    })
+}
+
+fn limit_rows(
+    usage: AccountUsage,
+    heading: &mut Line<'static>,
+    clock: ClockFormat,
+) -> Result<Vec<StatusRateLimitRow>, &'static str> {
+    if usage.selected {
+        heading.push_span(" · active".green());
+    }
+    if let Some(plan) = usage.plan {
         heading.push_span(format!(" · {}", plan_type_display_name(plan)));
     }
     let now = Local::now();
-    let snapshots = usage?
+    let snapshots = usage
+        .data?
+        .rate_limits
         .into_iter()
         .map(RateLimitSnapshot::from)
         .map(|snapshot| {
@@ -145,34 +166,72 @@ async fn limits(
     }
 }
 
-pub(crate) async fn status_all(
-    home: &Path,
-    client: Client,
-    workspaces: Option<&[String]>,
-    clock: ClockFormat,
-) -> Box<dyn HistoryCell> {
+async fn login_paths(home: &Path) -> std::io::Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     match tokio::fs::read_dir(home.join("auth.d")).await {
         Ok(mut dir) => {
-            while let Ok(Some(entry)) = dir.next_entry().await {
+            while let Some(entry) = dir.next_entry().await? {
                 let path = entry.path();
                 if path.extension().is_some_and(|ext| ext == "json")
-                    && entry.file_type().await.is_ok_and(|kind| kind.is_file())
+                    && entry.file_type().await?.is_file()
                 {
                     paths.push(path);
                 }
             }
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(_) => return Box::new(history_cell::new_error_event("Cannot read auth.d".into())),
+        Err(err) => return Err(err),
     }
+    paths.sort();
+    Ok(paths)
+}
+
+/// Only an explicit denial for every login can trigger a poweroff. A missing
+/// response, failed login or stale local reset marker is not evidence of exhaustion.
+pub(crate) async fn all_accounts_limited(
+    home: &Path,
+    client: &Client,
+    workspaces: Option<&[String]>,
+) -> bool {
+    let Ok(paths) = login_paths(home).await else {
+        return false;
+    };
+    let auth = home.join("auth.json");
+    let active = read_login(&auth).await;
+    let mut checked_active = false;
+    for path in paths.iter().chain([&auth]) {
+        if path == &auth && (checked_active || matches!(auth.try_exists(), Ok(false))) {
+            return !paths.is_empty();
+        }
+        let Ok(usage) = fetch_usage(path, active.as_ref(), workspaces, client.clone()).await else {
+            return false;
+        };
+        if !usage
+            .data
+            .is_ok_and(|data| data.ordinary_usage_allowed == Some(false))
+        {
+            return false;
+        }
+        checked_active |= usage.selected;
+    }
+    true
+}
+
+pub(crate) async fn status_all(
+    home: &Path,
+    client: Client,
+    workspaces: Option<&[String]>,
+    clock: ClockFormat,
+) -> Box<dyn HistoryCell> {
+    let Ok(paths) = login_paths(home).await else {
+        return Box::new(history_cell::new_error_event("Cannot read auth.d".into()));
+    };
     if paths.is_empty() {
         return Box::new(history_cell::new_info_event(
             "No accounts in auth.d".into(),
             None,
         ));
     }
-    paths.sort();
     let active = read_login(&home.join("auth.json")).await;
     let accounts = futures::stream::iter(paths)
         .map(|path| {
@@ -185,7 +244,9 @@ pub(crate) async fn status_all(
                     .to_string_lossy()
                     .replace(char::is_control, "�");
                 let mut heading = Line::from(name.bold());
-                let limits = limits(&path, active, workspaces, client, clock, &mut heading).await;
+                let limits = fetch_usage(&path, active, workspaces, client)
+                    .await
+                    .and_then(|usage| limit_rows(usage, &mut heading, clock));
                 AccountStatus { heading, limits }
             }
         })
