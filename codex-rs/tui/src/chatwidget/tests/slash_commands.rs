@@ -255,6 +255,7 @@ async fn queued_and_offline_dispatches_rank_the_next_slash_menu() {
         ("/", SlashCommand::Statusline),
         ("/sta", SlashCommand::Statusline),
         ("/status", SlashCommand::Status),
+        ("/statusall", SlashCommand::StatusAll),
     ] {
         assert_eq!(select(&mut chat, input), InputResult::Command(expected));
     }
@@ -2107,6 +2108,26 @@ async fn slash_exit_aliases_request_exit() {
         chat.dispatch_command(command);
         assert_matches!(rx.try_recv(), Ok(AppEvent::Exit(ExitMode::ShutdownFirst)));
     }
+}
+
+#[tokio::test]
+async fn status_all_during_a_turn_only_prints_local_output() {
+    let (mut chat, mut rx, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.dispatch_command(SlashCommand::StatusAll);
+    let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+        .await
+        .unwrap();
+    let Some(AppEvent::InsertHistoryCell(cell)) = event else {
+        panic!("expected a status report");
+    };
+    assert!(
+        cell.raw_lines()[0]
+            .to_string()
+            .contains("No accounts in auth.d")
+    );
+    assert!(chat.bottom_pane.is_task_running());
+    assert!(ops.try_recv().is_err());
 }
 
 #[tokio::test]

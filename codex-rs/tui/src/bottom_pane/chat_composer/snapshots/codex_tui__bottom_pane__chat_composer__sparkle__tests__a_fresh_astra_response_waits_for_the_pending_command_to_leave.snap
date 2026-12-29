@@ -5,6 +5,7 @@ expression: "format!(\"command during startup:\\n{}\\n\\nafter command:\\n{}\", 
 ---
 command during startup:
 › /status      show current session configuration and token usage
+  /statusall   show usage limits for all accounts in auth.d
   /statusline  configure which items appear in the status line
 
 › /status

@@ -422,6 +422,7 @@ mod tests {
                 SlashCommand::Diff,
                 SlashCommand::Mention,
                 SlashCommand::Status,
+                SlashCommand::StatusAll,
                 SlashCommand::Daemon,
                 SlashCommand::Rc,
                 SlashCommand::Warnings,
