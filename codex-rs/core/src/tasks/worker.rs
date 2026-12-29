@@ -31,6 +31,10 @@ impl Session {
         task_input: Vec<TurnInput>,
         task_cancellation_token: CancellationToken,
     ) {
+        #[cfg(target_os = "linux")]
+        let _activity = codex_utils_process::Activity::Turn
+            .track(ctx.config.codex_home.as_path())
+            .inspect_err(|err| warn!("Could not track active turn: {err}"));
         let task_kind = task.kind();
         let mut _tool_result_capture = None;
         let mut task_result = async {

@@ -33,6 +33,12 @@ struct StreamingOutputHarness {
 }
 
 async fn streaming_output_harness() -> anyhow::Result<StreamingOutputHarness> {
+    streaming_output_harness_in(tempfile::tempdir()?.path()).await
+}
+
+async fn streaming_output_harness_in(
+    home: &std::path::Path,
+) -> anyhow::Result<StreamingOutputHarness> {
     let (writer_tx, _writer_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(1);
     let (stdout_tx, stdout_rx) = tokio::sync::broadcast::channel::<Vec<u8>>(8);
     let (exit_tx, exit_rx) = tokio::sync::oneshot::channel::<i32>();
@@ -48,7 +54,14 @@ async fn streaming_output_harness() -> anyhow::Result<StreamingOutputHarness> {
         tty: false,
     });
     let process = Arc::new(UnifiedExecProcess::from_spawned(spawned, SandboxType::None));
-    let (session, turn, rx_event) = make_session_and_context_with_rx().await;
+    let (session, turn, rx_event) =
+        crate::session::tests::make_session_and_context_with_auth_config_home_and_rx(
+            codex_login::CodexAuth::from_api_key("test"),
+            Vec::new(),
+            home,
+            |_| {},
+        )
+        .await;
     let context = UnifiedExecContext::new(
         session,
         crate::session::step_context::StepContext::for_test(turn),
@@ -126,6 +139,7 @@ async fn steer_does_not_resume_one_shot_timeout(exits_during_review: bool) -> an
 async fn completed_output_preserves_bytes_before_subscription(
     late_output: &[u8],
 ) -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
     let StreamingOutputHarness {
         process,
         stdout_tx,
@@ -133,7 +147,7 @@ async fn completed_output_preserves_bytes_before_subscription(
         output_buffer,
         context,
         rx_event,
-    } = streaming_output_harness().await?;
+    } = streaming_output_harness_in(home.path()).await?;
 
     let collected = process.output_handles().output_notify.notified();
     tokio::pin!(collected);
@@ -165,6 +179,8 @@ async fn completed_output_preserves_bytes_before_subscription(
         /*publication*/ None,
         /*plugin_metrics_sidecar*/ None,
     ));
+    #[cfg(target_os = "linux")]
+    assert!(codex_utils_process::Activity::Terminal.is_active(home.path())?);
     stdout_tx.send(late_output.to_vec())?;
     drop(stdout_tx);
     exit_tx.send(0).expect("send exit");
@@ -179,6 +195,8 @@ async fn completed_output_preserves_bytes_before_subscription(
         }
     })
     .await??;
+    #[cfg(target_os = "linux")]
+    assert!(!codex_utils_process::Activity::Terminal.is_active(home.path())?);
     let expected_output = String::from_utf8([b"early\n".as_slice(), late_output].concat())?;
     assert_eq!(
         (item.status, item.exit_code, item.aggregated_output),

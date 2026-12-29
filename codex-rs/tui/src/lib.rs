@@ -206,6 +206,8 @@ pub(crate) mod onboarding;
 mod open_in_codex;
 mod oss_selection;
 mod pager_overlay;
+#[cfg(target_os = "linux")]
+mod poweroff;
 mod projectless;
 mod render;
 mod resume_permissions;
