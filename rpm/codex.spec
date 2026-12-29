@@ -4,7 +4,7 @@
 
 Name:           codex
 Version:        0.180.0
-Release:        8%{?dist}
+Release:        9%{?dist}
 Summary:        Command-line coding agent for the terminal
 
 # Apache-2.0 for Codex, plus statically linked crates listed in LICENSE.dependencies.
@@ -33,6 +33,8 @@ Patch6:         https://github.com/gmankab/codex/commit/23718509d250ea876b371697
 Patch7:         https://github.com/gmankab/codex/commit/ebbf2d80ab1df5337c58f5b2f1e23772d1e5e6e7.patch
 # Show live usage limits for all accounts in auth.d
 Patch8:         https://github.com/gmankab/codex/commit/98ce1eb0900da60456371dae6c1869b90147d55d.patch
+# Schedule a cancellable poweroff after work finishes or all accounts hit limits
+Patch9:         https://github.com/gmankab/codex/commit/94796856341ea1e4e766c7f4d9f72b22080a9d96.patch
 
 ExclusiveArch:  %{rust_arches}
 BuildRequires:  cargo-rpm-macros >= 26
@@ -112,6 +114,9 @@ done
 %{_datadir}/zsh/site-functions/_codex
 
 %changelog
+* Tue Dec 29 2026 Codex Packagers - 0.180.0-9
+- Add /poweroff and /poweroff cancel
+
 * Tue Dec 29 2026 Codex Packagers - 0.180.0-8
 - Show usage limits for saved accounts with /statusall
 
