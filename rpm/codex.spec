@@ -4,7 +4,7 @@
 
 Name:           codex
 Version:        0.180.0
-Release:        9%{?dist}
+Release:        10%{?dist}
 Summary:        Command-line coding agent for the terminal
 
 # Apache-2.0 for Codex, plus statically linked crates listed in LICENSE.dependencies.
@@ -35,6 +35,8 @@ Patch7:         https://github.com/gmankab/codex/commit/ebbf2d80ab1df5337c58f5b2
 Patch8:         https://github.com/gmankab/codex/commit/98ce1eb0900da60456371dae6c1869b90147d55d.patch
 # Schedule a cancellable poweroff after work finishes or all accounts hit limits
 Patch9:         https://github.com/gmankab/codex/commit/94796856341ea1e4e766c7f4d9f72b22080a9d96.patch
+# Use the TUI error color for account lookup failures
+Patch10:        https://github.com/gmankab/codex/commit/b6044182410f926c57b2c44d3455cdf40a0134d7.patch
 
 ExclusiveArch:  %{rust_arches}
 BuildRequires:  cargo-rpm-macros >= 26
@@ -114,6 +116,9 @@ done
 %{_datadir}/zsh/site-functions/_codex
 
 %changelog
+* Tue Dec 29 2026 Codex Packagers - 0.180.0-10
+- Show /statusall errors in red
+
 * Tue Dec 29 2026 Codex Packagers - 0.180.0-9
 - Add /poweroff and /poweroff cancel
 
