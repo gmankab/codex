@@ -48,6 +48,7 @@ use super::remote_connection::RemoteConnectionStatus;
 use super::thread_usage::StatusThreadUsage;
 use crate::wrapping::RtOptions;
 use crate::wrapping::word_wrap_lines;
+use std::sync::OnceLock;
 use std::sync::RwLock;
 
 const CHATGPT_USAGE_URL: &str = "https://chatgpt.com/settings/usage";
@@ -154,6 +155,7 @@ pub(crate) struct StatusReport {
     session_id: Option<String>,
     forked_from: Option<String>,
     token_usage: StatusTokenUsageData,
+    pub(crate) accounts: OnceLock<super::all::Accounts>,
     rate_limit_state: RwLock<StatusRateLimitState>,
     thread_usage: StatusThreadUsage,
 }
@@ -379,6 +381,7 @@ impl StatusReport {
             forked_from,
             token_usage,
             agents_summary,
+            accounts: OnceLock::new(),
             rate_limit_state: RwLock::new(rate_limit_state),
             thread_usage,
         }
@@ -719,10 +722,13 @@ fn decorate_workspace_sandbox_label(sandbox: &str, workspace_root_suffix: Option
 }
 
 impl StatusReport {
-    pub(crate) const TAB_TITLES: [&str; 3] = ["Overview", "Configuration", "Session"];
+    pub(crate) const TAB_TITLES: [&str; 4] =
+        ["All accounts", "Overview", "Configuration", "Session"];
 
     pub(crate) fn tabs(&self, width: u16) -> [StatusTab; Self::TAB_TITLES.len()] {
-        self.render_sections(width, StatusLayout::Tabs)
+        let [overview, configuration, session] = self.render_sections(width, StatusLayout::Tabs);
+        let accounts = super::all::accounts_tab(self.accounts.get(), width);
+        [accounts, overview, configuration, session]
     }
 
     pub(crate) fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
@@ -730,14 +736,18 @@ impl StatusReport {
             self.render_sections(width, StatusLayout::FullReport);
         configuration.lines.extend(session.lines);
         configuration.lines.extend(overview.lines);
+        if let Some(Ok(accounts)) = self.accounts.get()
+            && !accounts.is_empty()
+        {
+            configuration.lines.push(Line::default());
+            configuration
+                .lines
+                .extend(super::all::accounts_tab(self.accounts.get(), width).lines);
+        }
         configuration.lines
     }
 
-    fn render_sections(
-        &self,
-        width: u16,
-        layout: StatusLayout,
-    ) -> [StatusTab; Self::TAB_TITLES.len()] {
+    fn render_sections(&self, width: u16, layout: StatusLayout) -> [StatusTab; 3] {
         let available_width = usize::from(width);
         if available_width == 0 {
             return Default::default();

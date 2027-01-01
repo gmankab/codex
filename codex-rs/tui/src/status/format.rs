@@ -11,6 +11,7 @@ use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StatusFieldId {
     Named(&'static str),
+    SavedAccountRow(usize),
     Primary(String, Option<i64>),
     Secondary(String, Option<i64>),
     Credits(String),

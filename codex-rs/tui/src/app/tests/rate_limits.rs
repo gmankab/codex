@@ -80,6 +80,7 @@ fn render_status_output(
 ) -> String {
     while app_event_rx.try_recv().is_ok() {}
     app.chat_widget.show_status(/*quota_request*/ None);
+    app.chat_widget.handle_key_event(KeyCode::Right.into());
     let popup = render_bottom_popup(&app.chat_widget, /*width*/ 120);
     app.chat_widget
         .handle_key_event(KeyEvent::from(KeyCode::Esc));
@@ -347,6 +348,7 @@ experimental_bearer_token = "fake-provider-token"
     deliver_rolling_rate_limit_snapshot(&mut app, &server, rolling.clone()).await;
     let request_id = uuid::Uuid::new_v4();
     app.chat_widget.show_status(Some(request_id));
+    app.chat_widget.handle_key_event(KeyCode::Right.into());
     app.refresh_rate_limits(
         &server,
         RateLimitRefreshOrigin::StatusCommand { request_id },
@@ -416,6 +418,7 @@ experimental_bearer_token = "fake-provider-token"
     assert!(app.rate_limit_poll_deadline().unwrap() <= std::time::Instant::now());
     let request_id = uuid::Uuid::new_v4();
     app.chat_widget.show_status(Some(request_id));
+    app.chat_widget.handle_key_event(KeyCode::Right.into());
     app.refresh_rate_limits(
         &server,
         RateLimitRefreshOrigin::StatusCommand { request_id },
@@ -518,6 +521,7 @@ experimental_bearer_token = "fake-provider-token"
         );
         let request_id = uuid::Uuid::new_v4();
         app.chat_widget.show_status(Some(request_id));
+        app.chat_widget.handle_key_event(KeyCode::Right.into());
         app.refresh_rate_limits(
             &server,
             RateLimitRefreshOrigin::StatusCommand { request_id },

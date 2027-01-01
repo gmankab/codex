@@ -10,6 +10,35 @@ fn report(chat: &ChatWidget) -> Arc<StatusReport> {
 }
 
 #[tokio::test]
+async fn status_opens_on_saved_accounts_without_interrupting_the_turn() {
+    let (mut chat, mut events, mut ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let dir = chat.local_settings.codex_home.join("auth.d");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("broken.json"), "invalid").unwrap();
+    chat.bottom_pane.set_task_running(/*running*/ true);
+    chat.dispatch_command(SlashCommand::Status);
+    assert!(render_bottom_popup(&chat, 80).contains("Loading account limits"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while report(&chat).accounts.get().is_none() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let accounts = render_bottom_popup(&chat, 80);
+    assert!(accounts.contains("All accounts"));
+    assert!(accounts.contains("broken.json"));
+    assert!(accounts.contains("Invalid ChatGPT login"));
+    assert!(report(&chat).copy_text().contains("broken.json"));
+    chat.handle_key_event(KeyCode::Down.into());
+    chat.handle_key_event(KeyCode::Enter.into());
+    assert_matches!(events.try_recv(), Ok(AppEvent::CopySelection { text, .. }) if text.as_ref() == "broken.json");
+    assert!(drain_insert_history(&mut events).is_empty());
+    assert!(chat.bottom_pane.is_task_running());
+    assert!(ops.try_recv().is_err());
+}
+
+#[tokio::test]
 async fn status_command_renders_immediately_and_refreshes_rate_limits_for_chatgpt_auth() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     set_chatgpt_auth(&mut chat);
@@ -25,6 +54,7 @@ async fn status_command_renders_immediately_and_refreshes_rate_limits_for_chatgp
         other => panic!("expected rate-limit refresh request, got {other:?}"),
     };
     chat.finish_status_rate_limit_refresh(request_id, Vec::new());
+    chat.handle_key_event(KeyCode::Right.into());
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("data not available yet"));
 }
 
@@ -82,6 +112,7 @@ async fn status_command_refresh_updates_cached_limits_for_future_status_outputs(
     let mut limits = snapshot(/*percent*/ 93.0);
     limits.plan_type = Some(PlanType::Pro);
     chat.finish_status_rate_limit_refresh(request_id, vec![limits]);
+    chat.handle_key_event(KeyCode::Right.into());
     assert!(render_bottom_popup(&chat, /*width*/ 80).contains("7% left"));
 }
 
@@ -113,6 +144,7 @@ async fn status_command_uses_catalog_default_reasoning_when_config_empty() {
 
     chat.dispatch_command(SlashCommand::Status);
 
+    chat.handle_key_event(KeyCode::Right.into());
     let rendered = render_bottom_popup(&chat, /*width*/ 120);
     assert!(
         rendered.contains("GPT-5.5 (reasoning medium, summaries auto)"),
@@ -141,6 +173,7 @@ async fn status_command_renders_native_and_foreign_instruction_sources() {
 
     chat.dispatch_command(SlashCommand::Status);
 
+    chat.handle_key_event(KeyCode::Right.into());
     chat.handle_key_event(KeyEvent::from(KeyCode::Right));
     let rendered = render_bottom_popup(&chat, /*width*/ 120);
     assert!(
@@ -609,6 +642,7 @@ async fn status_modal_selects_and_copies_fields_through_an_active_turn() {
             render_bottom_popup(chat, width).replace(crate::version::CODEX_CLI_VERSION, "VERSION"),
         )
     };
+    chat.handle_key_event(KeyCode::Right.into());
     let open = render(&chat, 80);
     chat.handle_key_event(KeyCode::Enter.into());
     assert!(events.try_recv().is_err());
@@ -710,7 +744,9 @@ async fn status_modal_fits_the_tallest_tab_and_scrolls_only_in_a_short_pane() {
     );
     chat.insert_str("/status");
     chat.handle_key_event(KeyCode::Enter.into());
+    chat.handle_key_event(KeyCode::Right.into());
     let overview = render_bottom_popup(&chat, /*width*/ 32);
+    chat.handle_key_event(KeyCode::Left.into());
     chat.handle_key_event(KeyCode::Left.into());
     let tall = render_bottom_popup(&chat, /*width*/ 32);
     let short =
@@ -766,6 +802,7 @@ async fn status_modal_yields_shortcuts_to_custom_tab_keys() {
     chat.bottom_pane.set_keymap_bindings(&keymap);
     chat.dispatch_command(SlashCommand::Status);
 
+    chat.handle_key_event(KeyCode::Char('i').into());
     let overview = render_bottom_popup(&chat, /*width*/ 80);
     assert!(
         overview.contains("c/i tabs · p/n select · a copy all"),
@@ -801,6 +838,7 @@ async fn quota_selection_follows_its_bucket_and_window_when_the_report_changes()
     chat.on_rate_limit_snapshot(Some(extra));
     let request = uuid::Uuid::new_v4();
     chat.show_status(Some(request));
+    chat.handle_key_event(KeyCode::Right.into());
     chat.handle_key_event(KeyCode::Up.into());
     // The selected primary window gets a group heading and a sibling. Both buckets
     // now have the same primary label, and the ordinary bucket sorts first.
@@ -816,6 +854,7 @@ async fn quota_selection_follows_its_bucket_and_window_when_the_report_changes()
 
     let request = uuid::Uuid::new_v4();
     chat.show_status(Some(request));
+    chat.handle_key_event(KeyCode::Right.into());
     chat.handle_key_event(KeyCode::Up.into());
     let mut single = snapshot(/*percent*/ 33.0);
     single.limit_id = Some("extra".into());

@@ -1,14 +1,16 @@
 //! Read-only usage report for the local auth.d accounts.
 use super::StatusReport;
 use super::format::FieldFormatter;
+use super::format::ReportRow;
+use super::format::StatusField;
+use super::format::StatusFieldId;
+use super::format::StatusTab;
 use super::plan_type_display_name;
 use super::rate_limit_snapshot_display_for_limit;
 use super::rate_limits::StatusRateLimitData;
 use super::rate_limits::StatusRateLimitRow;
 use super::rate_limits::compose_rate_limit_data_many;
 use crate::clock_format::ClockFormat;
-use crate::history_cell;
-use crate::history_cell::HistoryCell;
 use chrono::Local;
 use codex_app_server_protocol::RateLimitSnapshot;
 use codex_backend_client::Client;
@@ -25,39 +27,61 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 #[derive(Debug)]
-struct AccountStatus {
+pub(crate) struct AccountStatus {
     heading: Line<'static>,
     limits: Result<Vec<StatusRateLimitRow>, &'static str>,
 }
 
-#[derive(Debug)]
-struct Accounts(Vec<AccountStatus>);
+pub(crate) type Accounts = Result<Vec<AccountStatus>, &'static str>;
 
-impl HistoryCell for Accounts {
-    fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
-        let width = usize::from(width).max(1);
-        let mut lines = Vec::new();
-        for account in &self.0 {
-            if !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            lines.push(account.heading.clone());
-            match &account.limits {
-                Ok(rows) => {
-                    let labels = rows.iter().map(|row| &row.label);
-                    let formatter = FieldFormatter::from_labels(labels, width / 2, "  ");
-                    let rows = StatusReport::format_limit_rows(rows, width, &formatter);
-                    lines.extend(formatter.layout(rows, width, "  ").lines);
-                }
-                Err(message) => lines.push(format!("  {message}").red().into()),
-            }
+pub(super) fn accounts_tab(accounts: Option<&Accounts>, width: u16) -> StatusTab {
+    let message = |span: Span<'static>| StatusTab {
+        lines: vec![span.into()],
+        ..Default::default()
+    };
+    let accounts = match accounts {
+        None => return message("Loading account limits…".dim()),
+        Some(Err(error)) => return message((*error).red()),
+        Some(Ok(accounts)) if accounts.is_empty() => return message("No accounts in auth.d".dim()),
+        Some(Ok(accounts)) => accounts,
+    };
+    let width = usize::from(width).max(1);
+    let labels = accounts
+        .iter()
+        .filter_map(|account| account.limits.as_ref().ok())
+        .flatten()
+        .map(|row| &row.label);
+    let formatter = FieldFormatter::from_labels(labels, width / 2, "  ");
+    let mut rows = Vec::new();
+    for account in accounts {
+        if !rows.is_empty() {
+            rows.push(ReportRow::spacer());
         }
-        lines
+        rows.push(ReportRow {
+            field: Some(StatusField {
+                id: StatusFieldId::SavedAccountRow(rows.len()),
+                label: "Account".into(),
+                value: account.heading.to_string(),
+            }),
+            lines: vec![account.heading.clone()],
+        });
+        match &account.limits {
+            Ok(limits) => {
+                // Different accounts can have identical window IDs.
+                for mut row in StatusReport::format_limit_rows(limits, width, &formatter) {
+                    if let Some(field) = &mut row.field {
+                        field.id = StatusFieldId::SavedAccountRow(rows.len());
+                    }
+                    rows.push(row);
+                }
+            }
+            Err(message) => rows.push(ReportRow {
+                field: None,
+                lines: vec![format!("  {message}").red().into()],
+            }),
+        }
     }
-
-    fn raw_lines(&self) -> Vec<Line<'static>> {
-        history_cell::plain_lines(self.display_lines(u16::MAX))
-    }
+    formatter.layout(rows, width, "  ")
 }
 
 async fn read_login(path: &Path) -> Option<TokenData> {
@@ -217,20 +241,15 @@ pub(crate) async fn all_accounts_limited(
     true
 }
 
-pub(crate) async fn status_all(
+pub(crate) async fn load_accounts(
     home: &Path,
     client: Client,
     workspaces: Option<&[String]>,
     clock: ClockFormat,
-) -> Box<dyn HistoryCell> {
-    let Ok(paths) = login_paths(home).await else {
-        return Box::new(history_cell::new_error_event("Cannot read auth.d".into()));
-    };
+) -> Accounts {
+    let paths = login_paths(home).await.map_err(|_| "Cannot read auth.d")?;
     if paths.is_empty() {
-        return Box::new(history_cell::new_info_event(
-            "No accounts in auth.d".into(),
-            None,
-        ));
+        return Ok(Vec::new());
     }
     let active = read_login(&home.join("auth.json")).await;
     let accounts = futures::stream::iter(paths)
@@ -253,7 +272,7 @@ pub(crate) async fn status_all(
         .buffered(4)
         .collect()
         .await;
-    Box::new(Accounts(accounts))
+    Ok(accounts)
 }
 
 #[cfg(test)]

@@ -520,6 +520,7 @@ async fn token_usage_update_uses_runtime_context_window() {
     assert_eq!(chat.bottom_pane.context_window_percent(), Some(100));
 
     chat.show_status(/*quota_request*/ None);
+    chat.handle_key_event(KeyCode::Right.into());
 
     let popup = render_bottom_popup(&chat, /*width*/ 100);
     let context_line = popup
@@ -1727,6 +1728,7 @@ async fn custom_provider_warns_from_turn_without_rate_limit_switch_prompt() {
     assert!(chat.usage_notice(/*width*/ 160).is_none());
 
     chat.dispatch_command(SlashCommand::Status);
+    chat.handle_key_event(KeyCode::Right.into());
     let status = render_bottom_popup(&chat, /*width*/ 100);
     let limits = status
         .lines()

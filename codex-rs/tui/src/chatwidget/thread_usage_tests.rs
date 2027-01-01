@@ -19,6 +19,7 @@ use codex_app_server_protocol::TurnItemsView;
 use codex_app_server_protocol::TurnStatus;
 use codex_protocol::ThreadId;
 use codex_protocol::account::PlanType;
+use crossterm::event::KeyCode;
 use pretty_assertions::assert_eq;
 use std::time::Duration;
 use std::time::Instant;
@@ -124,6 +125,7 @@ async fn pending_status_card_uses_the_corrected_plan_for_its_usage_reply() {
         chat.plan_type = Some(original_plan);
         let status_request = uuid::Uuid::new_v4();
         chat.show_status(Some(status_request));
+        chat.handle_key_event(KeyCode::Right.into());
         let quota =
             serde_json::from_value(serde_json::json!({"planType": corrected_plan})).unwrap();
         chat.finish_status_rate_limit_refresh(status_request, vec![quota]);
@@ -278,6 +280,7 @@ async fn status_report_survives_exhausted_billing_retries() {
 
     assert_eq!(chat.thread_usage.retry_due_at, None);
     chat.show_status(/*quota_request*/ None);
+    chat.handle_key_event(KeyCode::Right.into());
     assert!(first.upgrade().is_none());
     request_id = thread_usage_request_id(&mut rx);
     assert!(chat.finish_thread_usage_refresh(
@@ -321,6 +324,7 @@ async fn status_report_updates_again_after_billing_settles() {
         chat.refresh_thread_usage_after_turn();
         let request_id = thread_usage_request_id(&mut rx);
         chat.show_status(/*quota_request*/ None);
+        chat.handle_key_event(KeyCode::Right.into());
         assert!(chat.finish_thread_usage_refresh(
             thread_id,
             request_id,
@@ -813,6 +817,7 @@ async fn billing_surfaces_render_for_every_supported_enterprise_plan() {
             insta::assert_snapshot!(chat.status_line_text().unwrap(), @"~$0.75");
             insta::assert_snapshot!(chat.last_terminal_title.as_ref().unwrap(), @"~$0.75");
             chat.show_status(/*quota_request*/ None);
+            chat.handle_key_event(KeyCode::Right.into());
             let usage_row = render_bottom_popup(&chat, /*width*/ 90)
                 .lines()
                 .map(|line| line.trim_end().to_owned())

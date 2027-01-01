@@ -17,7 +17,7 @@ mod thread_usage;
 
 pub(crate) use account::StatusAccountDisplay;
 pub(crate) use all::all_accounts_limited;
-pub(crate) use all::status_all;
+pub(crate) use all::load_accounts;
 pub(crate) use card::StatusReport;
 #[cfg(test)]
 pub(crate) use card::new_status_output;

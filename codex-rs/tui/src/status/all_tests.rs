@@ -25,8 +25,7 @@ fn login(id: &str, token: &str) -> String {
 }
 
 #[tokio::test]
-async fn status_all_reads_each_login_without_switching_or_leaking_credentials() -> anyhow::Result<()>
-{
+async fn accounts_tab_reads_logins_without_switching_or_leaking_secrets() -> anyhow::Result<()> {
     let server = MockServer::start().await;
     let home = tempfile::tempdir()?;
     let dir = home.path().join("auth.d");
@@ -58,7 +57,7 @@ async fn status_all_reads_each_login_without_switching_or_leaking_credentials() 
             window(25, 18000),
             Some(window(100, 604800)),
         ),
-        ("b", "other", "prolite", window(12, 604800), None),
+        ("b", "other", "prolite", window(12, 18000), None),
     ] {
         Mock::given(method("GET"))
             .and(path("/backend-api/wham/usage"))
@@ -77,7 +76,7 @@ async fn status_all_reads_each_login_without_switching_or_leaking_credentials() 
         format!("{}/backend-api", server.uri()),
         HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault),
     );
-    let cell = status_all(
+    let accounts = load_accounts(
         home.path(),
         client,
         Some(&["a".into(), "b".into(), "d".into()]),
@@ -91,7 +90,16 @@ async fn status_all_reads_each_login_without_switching_or_leaking_credentials() 
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let output = text(cell.raw_lines());
+    let tab = accounts_tab(Some(&accounts), u16::MAX);
+    assert_eq!(tab.fields.len(), 8);
+    for (index, (_, field)) in tab.fields.iter().enumerate() {
+        assert!(
+            tab.fields[..index]
+                .iter()
+                .all(|(_, other)| other.id != field.id)
+        );
+    }
+    let output = text(tab.lines);
     assert!(output.starts_with("a.json · active · Plus"), "{output}");
     assert!(output.contains("z.json · Pro 100"), "{output}");
     for expected in [
@@ -120,7 +128,7 @@ async fn status_all_reads_each_login_without_switching_or_leaking_credentials() 
     ] {
         assert!(!output.contains(secret));
     }
-    let narrow = text(cell.display_lines(40));
+    let narrow = text(accounts_tab(Some(&accounts), 40).lines);
     assert!(narrow.contains("75% left") && narrow.contains("resets"));
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
     assert_eq!(fs::read_to_string(auth)?, login("a", "fresh"));

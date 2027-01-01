@@ -56,8 +56,6 @@ pub enum SlashCommand {
     Diff,
     Mention,
     Status,
-    #[strum(serialize = "statusall")]
-    StatusAll,
     Daemon,
     #[strum(to_string = "rc", serialize = "remote")]
     Rc,
@@ -129,8 +127,7 @@ impl SlashCommand {
             SlashCommand::Daemon => "Manage the local background server",
             SlashCommand::Rc => "manage remote control for the local background server",
             SlashCommand::Warnings => "view retained warnings and diagnostic details",
-            SlashCommand::Status => "show current session configuration and token usage",
-            SlashCommand::StatusAll => "show usage limits for all accounts in auth.d",
+            SlashCommand::Status => "show account limits, session settings and token usage",
             SlashCommand::Poweroff => {
                 "wait for terminals, then power off when idle or out of quota"
             }
@@ -233,7 +230,6 @@ impl SlashCommand {
                 | SlashCommand::Diff
                 | SlashCommand::Mention
                 | SlashCommand::Status
-                | SlashCommand::StatusAll
                 | SlashCommand::Daemon
                 | SlashCommand::Rc
                 | SlashCommand::Warnings
@@ -271,7 +267,6 @@ impl SlashCommand {
                 | SlashCommand::Quit
                 | SlashCommand::Exit
                 | SlashCommand::Status
-                | SlashCommand::StatusAll
                 | SlashCommand::AuthReload
                 | SlashCommand::Poweroff
                 | SlashCommand::Rc
@@ -323,7 +318,6 @@ impl SlashCommand {
             | SlashCommand::Skills
             | SlashCommand::Hooks
             | SlashCommand::Status
-            | SlashCommand::StatusAll
             | SlashCommand::Daemon
             | SlashCommand::Rc
             | SlashCommand::Warnings

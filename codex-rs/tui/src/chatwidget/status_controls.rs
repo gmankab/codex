@@ -284,6 +284,20 @@ impl ChatWidget {
                 .insert(request_id, self.active_status.clone());
         }
         self.request_thread_usage_for_status(&report);
+        let target = self.active_status.clone();
+        let frames = self.frame_requester.clone();
+        let home = self.local_settings.codex_home.to_path_buf();
+        let workspaces = self.config.forced_chatgpt_workspace_id.clone();
+        let clock = self.clock_format;
+        let client = self.saved_accounts_client();
+        tokio::spawn(async move {
+            let accounts =
+                crate::status::load_accounts(&home, client, workspaces.as_deref(), clock).await;
+            if let Some(report) = target.upgrade() {
+                let _ = report.accounts.set(accounts);
+                frames.schedule_frame();
+            }
+        });
         let view = super::status_view::StatusView::new(
             report,
             self.app_event_tx.clone(),

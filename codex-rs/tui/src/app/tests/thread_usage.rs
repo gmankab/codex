@@ -31,6 +31,7 @@ async fn app_with_pending_thread_usage()
     ));
 
     app.chat_widget.show_status(/*quota_request*/ None);
+    app.chat_widget.handle_key_event(KeyCode::Right.into());
     let request_id = match app_event_rx.try_recv() {
         Ok(AppEvent::RefreshThreadUsage {
             thread_id: requested_thread_id,

@@ -128,6 +128,7 @@ async fn permission_status_follows_the_displayed_thread() {
     let rendered = |chat: &mut ChatWidget| {
         chat.show_status(/*quota_request*/ None);
         chat.handle_key_event(KeyCode::Right.into());
+        chat.handle_key_event(KeyCode::Right.into());
         let card = render_bottom_popup(chat, /*width*/ 120);
         chat.handle_key_event(KeyCode::Esc.into());
         let permissions = card
